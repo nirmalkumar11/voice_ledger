@@ -210,5 +210,179 @@ class HealthResponse(BaseModel):
     llm_enabled: bool
 
 
+class BillOpenRequest(BaseModel):
+    """Payload to open a new bill draft session."""
+
+    customer_id: Optional[int] = None
+    customer_name: Optional[str] = None
+    payment_type: PaymentType = "cash"
+
+
+class BillSpeakRequest(BaseModel):
+    """Spoken/typed utterance added while a bill is open or being edited."""
+
+    transcript: str
+    reply_lang: ReplyLang = "hinglish"
+    pending_id: Optional[str] = None
+
+
+class BillItemInput(BaseModel):
+    """Single item payload for manual bill add/edit."""
+
+    catalog_item_id: Optional[int] = None
+    item_name: Optional[str] = None
+    qty: float = Field(gt=0)
+    unit: Optional[str] = None
+    price: Optional[float] = Field(default=None, ge=0)
+
+
+class BillUpdateRequest(BaseModel):
+    """Full update payload when editing a bill."""
+
+    customer_id: Optional[int] = None
+    customer_name: Optional[str] = None
+    clear_customer: bool = False
+    payment_type: Optional[PaymentType] = None
+    items: Optional[list[BillItemInput]] = None
+    voided: Optional[bool] = None
+
+
+class BillItemOut(BaseModel):
+    """Serialized relational bill line item."""
+
+    id: Optional[int] = None
+    catalog_item_id: Optional[int] = None
+    item: str
+    qty: int | float
+    unit: str
+    unit_price: int | float
+    line_total: int | float
+    spoken_transcript: Optional[str] = None
+
+
+class BillDetailOut(BaseModel):
+    """Detailed bill view (open or closed)."""
+
+    id: int
+    status: str  # open | closed
+    customer_id: Optional[int] = None
+    customer_name: Optional[str] = None
+    payment_type: PaymentType
+    items: list[BillItemOut] = Field(default_factory=list)
+    total: int | float
+    cash: int | float
+    credit: int | float
+    voided: bool
+    transcript_log: list[str] = Field(default_factory=list)
+    created_at: str
+
+
+class ProductCustomerBreakdown(BaseModel):
+    """Customer-wise purchase breakdown for a product."""
+
+    customer_id: Optional[int] = None
+    customer_name: str
+    qty: int | float
+    revenue: int | float
+    bill_count: int
+
+
+class ProductBillBreakdown(BaseModel):
+    """Bill-wise purchase breakdown for a product."""
+
+    bill_id: int
+    date: str
+    customer_name: str
+    qty: int | float
+    line_total: int | float
+
+
+class ProductSalesOut(BaseModel):
+    """Product-wise aggregated sales with customer and bill breakdowns."""
+
+    catalog_item_id: Optional[int] = None
+    item_name: str
+    unit: str
+    unit_price: int | float
+    total_qty: int | float
+    total_revenue: int | float
+    bill_count: int
+    customers: list[ProductCustomerBreakdown] = Field(default_factory=list)
+    bills: list[ProductBillBreakdown] = Field(default_factory=list)
+
+
+class CustomerProductSaleOut(BaseModel):
+    """Customer-wise product summary row."""
+
+    catalog_item_id: Optional[int] = None
+    item_name: str
+    unit: str
+    total_qty: int | float
+    total_revenue: int | float
+    bill_count: int
+
+
+class AnalyticsKPIs(BaseModel):
+    """Top-level metrics for analytics page."""
+
+    total_revenue: int | float
+    cash_sales: int | float
+    credit_sales: int | float
+    payments_received: int | float
+    bill_count: int
+    total_items_sold: int
+    avg_bill_value: int | float
+
+
+class DailySeriesPoint(BaseModel):
+    """Single day point in daily sales trend chart."""
+
+    date: str
+    label: str
+    cash: int | float
+    credit: int | float
+    total: int | float
+    bills: int
+
+
+class TopProductAnalytics(BaseModel):
+    """Product row in analytics bar chart."""
+
+    item_name: str
+    unit: str
+    qty: int | float
+    revenue: int | float
+    share_pct: float
+
+
+class PaymentMixOut(BaseModel):
+    """Cash vs Credit split percentages and amounts."""
+
+    cash: int | float
+    credit: int | float
+    cash_pct: float
+    credit_pct: float
+
+
+class TopCustomerAnalytics(BaseModel):
+    """Customer row in analytics chart."""
+
+    customer_id: Optional[int] = None
+    customer_name: str
+    total_spent: int | float
+    balance: int | float
+    bill_count: int
+
+
+class SalesAnalyticsOut(BaseModel):
+    """Full analytics dashboard payload."""
+
+    kpis: AnalyticsKPIs
+    daily_series: list[DailySeriesPoint]
+    top_products: list[TopProductAnalytics]
+    payment_mix: PaymentMixOut
+    top_customers: list[TopCustomerAnalytics]
+
+
 # Generic dict-friendly alias for flexible /api/parse responses
 ParseResponseDict = dict[str, Any]

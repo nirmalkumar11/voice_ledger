@@ -28,10 +28,14 @@ def format_utc_iso(dt: datetime) -> str:
 
 
 def get_customer_balance_paise(db: Session, customer_id: int) -> int:
-    """Calculate customer balance in paise across non-voided transactions."""
+    """Calculate customer balance in paise across closed, non-voided transactions."""
     txs = (
         db.query(Transaction)
-        .filter(Transaction.customer_id == customer_id, Transaction.voided.is_(False))
+        .filter(
+            Transaction.customer_id == customer_id,
+            Transaction.voided.is_(False),
+            Transaction.status == "closed",
+        )
         .all()
     )
     credit_sum = sum(tx.credit_paise for tx in txs)
@@ -43,7 +47,11 @@ def get_all_customer_balances_paise(db: Session) -> dict[int, int]:
     """Compute balances in paise for all customers in a single query."""
     txs = (
         db.query(Transaction)
-        .filter(Transaction.customer_id.is_not(None), Transaction.voided.is_(False))
+        .filter(
+            Transaction.customer_id.is_not(None),
+            Transaction.voided.is_(False),
+            Transaction.status == "closed",
+        )
         .all()
     )
     balances: dict[int, int] = defaultdict(int)
@@ -85,7 +93,11 @@ def get_customer_ledger(db: Session, customer_id: int) -> LedgerOut | None:
 
     txs = (
         db.query(Transaction)
-        .filter(Transaction.customer_id == customer_id, Transaction.voided.is_(False))
+        .filter(
+            Transaction.customer_id == customer_id,
+            Transaction.voided.is_(False),
+            Transaction.status == "closed",
+        )
         .order_by(Transaction.created_at.asc(), Transaction.id.asc())
         .all()
     )
@@ -135,6 +147,7 @@ def get_daily_summary(
         db.query(Transaction)
         .filter(
             Transaction.voided.is_(False),
+            Transaction.status == "closed",
             Transaction.created_at >= start_utc,
             Transaction.created_at < end_utc,
         )

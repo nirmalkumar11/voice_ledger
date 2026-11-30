@@ -11,12 +11,20 @@ import DemoChips from "./components/DemoChips";
 import PreviewCard from "./components/PreviewCard";
 import ClarificationCard from "./components/ClarificationCard";
 import AnswerCard from "./components/AnswerCard";
+import OpenBillCard from "./components/OpenBillCard";
+import BillsTab from "./components/BillsTab";
+import BillEditorModal from "./components/BillEditorModal";
+import ProductsTab from "./components/ProductsTab";
+import AnalyticsTab from "./components/AnalyticsTab";
 import LedgerTab from "./components/LedgerTab";
 import SummaryTab from "./components/SummaryTab";
 import SettingsPanel from "./components/SettingsPanel";
 
 const TABS = [
   { id: "bill", label: "Bill" },
+  { id: "bills", label: "Bills" },
+  { id: "products", label: "Products" },
+  { id: "analytics", label: "Analytics" },
   { id: "ledger", label: "Ledger" },
   { id: "summary", label: "Summary" },
 ];
@@ -42,6 +50,15 @@ export default function App() {
     }
   }, []);
 
+  const refreshCatalog = useCallback(async () => {
+    try {
+      const data = await api.catalog();
+      dispatch({ type: ACTIONS.SET_CATALOG, payload: data });
+    } catch {
+      // Non-blocking preload
+    }
+  }, []);
+
   const refreshCustomers = useCallback(async () => {
     dispatch({ type: ACTIONS.SET_CUSTOMERS_LOADING, payload: true });
     try {
@@ -59,11 +76,45 @@ export default function App() {
     }
   }, []);
 
+  const refreshBills = useCallback(async () => {
+    dispatch({ type: ACTIONS.SET_BILLS_LOADING, payload: true });
+    try {
+      const data = await api.listBills("all");
+      dispatch({ type: ACTIONS.SET_BILLS, payload: data });
+    } catch {
+      dispatch({ type: ACTIONS.SET_BILLS_LOADING, payload: false });
+    }
+  }, []);
+
+  const refreshProductSales = useCallback(async () => {
+    dispatch({ type: ACTIONS.SET_PRODUCT_SALES_LOADING, payload: true });
+    try {
+      const data = await api.productSales();
+      dispatch({ type: ACTIONS.SET_PRODUCT_SALES, payload: data });
+    } catch {
+      dispatch({ type: ACTIONS.SET_PRODUCT_SALES_LOADING, payload: false });
+    }
+  }, []);
+
+  const refreshAnalytics = useCallback(async () => {
+    dispatch({ type: ACTIONS.SET_ANALYTICS_LOADING, payload: true });
+    try {
+      const data = await api.salesAnalytics(7);
+      dispatch({ type: ACTIONS.SET_ANALYTICS, payload: data });
+    } catch {
+      dispatch({ type: ACTIONS.SET_ANALYTICS_LOADING, payload: false });
+    }
+  }, []);
+
   const openCustomerLedger = useCallback(async (customerId) => {
     dispatch({ type: ACTIONS.SET_LEDGER_LOADING, payload: true });
     try {
-      const data = await api.ledger(customerId);
-      dispatch({ type: ACTIONS.SET_LEDGER, payload: data });
+      const [ledgerData, custProds] = await Promise.all([
+        api.ledger(customerId),
+        api.customerProducts(customerId).catch(() => []),
+      ]);
+      dispatch({ type: ACTIONS.SET_CUSTOMER_PRODUCTS, payload: custProds });
+      dispatch({ type: ACTIONS.SET_LEDGER, payload: ledgerData });
     } catch {
       dispatch({ type: ACTIONS.SET_LEDGER_LOADING, payload: false });
       dispatch({
@@ -96,10 +147,23 @@ export default function App() {
   const handleConfirmedSideEffects = useCallback(() => {
     refreshCustomers();
     refreshSummary();
+    refreshBills();
+    refreshProductSales();
+    refreshAnalytics();
+    refreshCatalog();
     if (state.ledger?.customer?.id) {
       openCustomerLedger(state.ledger.customer.id);
     }
-  }, [openCustomerLedger, refreshCustomers, refreshSummary, state.ledger]);
+  }, [
+    openCustomerLedger,
+    refreshAnalytics,
+    refreshBills,
+    refreshCatalog,
+    refreshCustomers,
+    refreshProductSales,
+    refreshSummary,
+    state.ledger,
+  ]);
 
   const {
     voiceSupported,
@@ -107,6 +171,11 @@ export default function App() {
     handleTranscript,
     handleConfirm,
     handleCancel,
+    openNewBill,
+    closeActiveBill,
+    discardActiveBill,
+    updateActiveBillMeta,
+    addManualItemToActiveBill,
     speakSummaryText,
   } = useVoiceFlow(state, dispatch, {
     onConfirmed: handleConfirmedSideEffects,
@@ -114,17 +183,38 @@ export default function App() {
 
   useEffect(() => {
     checkHealth();
+    refreshCatalog();
+    api
+      .customers()
+      .then((data) => dispatch({ type: ACTIONS.SET_CUSTOMERS, payload: data }))
+      .catch(() => {});
     const interval = setInterval(checkHealth, 60000);
     return () => clearInterval(interval);
-  }, [checkHealth]);
+  }, [checkHealth, refreshCatalog]);
 
   useEffect(() => {
     if (state.tab === "ledger") {
       refreshCustomers();
     } else if (state.tab === "summary") {
       refreshSummary();
+    } else if (state.tab === "bills") {
+      refreshBills();
+      refreshCatalog();
+      refreshCustomers();
+    } else if (state.tab === "products") {
+      refreshProductSales();
+    } else if (state.tab === "analytics") {
+      refreshAnalytics();
     }
-  }, [state.tab, refreshCustomers, refreshSummary]);
+  }, [
+    state.tab,
+    refreshAnalytics,
+    refreshBills,
+    refreshCatalog,
+    refreshCustomers,
+    refreshProductSales,
+    refreshSummary,
+  ]);
 
   useEffect(() => {
     const onOnline = () => dispatch({ type: ACTIONS.SET_ONLINE, payload: true });
@@ -137,10 +227,15 @@ export default function App() {
     };
   }, []);
 
-  // Space key toggles mic when focus is not in a text input
+  // Space key toggles mic when focus is not in a text input or modal
   useEffect(() => {
     const onKeyDown = (e) => {
-      if (e.code !== "Space" || state.tab !== "bill" || state.settingsOpen) {
+      if (
+        e.code !== "Space" ||
+        state.tab !== "bill" ||
+        state.settingsOpen ||
+        state.editingBill
+      ) {
         return;
       }
       const tag = e.target?.tagName?.toLowerCase();
@@ -157,7 +252,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [state.settingsOpen, state.tab, toggleMic]);
+  }, [state.editingBill, state.settingsOpen, state.tab, toggleMic]);
 
   return (
     <div className="min-h-screen bg-slate-100">
@@ -171,7 +266,7 @@ export default function App() {
 
         <nav
           aria-label="Primary tabs"
-          className="grid grid-cols-3 bg-white border-b border-slate-200"
+          className="grid grid-cols-3 sm:grid-cols-6 bg-white border-b border-slate-200"
         >
           {TABS.map((t) => {
             const active = state.tab === t.id;
@@ -182,7 +277,7 @@ export default function App() {
                 onClick={() =>
                   dispatch({ type: ACTIONS.SET_TAB, payload: t.id })
                 }
-                className={`min-h-[48px] text-sm font-semibold border-b-2 transition-colors ${
+                className={`min-h-[48px] px-1 text-xs sm:text-sm font-semibold border-b-2 transition-colors ${
                   active
                     ? "border-indigo-600 text-indigo-700 bg-indigo-50/40"
                     : "border-transparent text-slate-600 hover:text-slate-900 hover:bg-slate-50"
@@ -202,10 +297,27 @@ export default function App() {
 
           {state.tab === "bill" && (
             <>
+              {!state.activeBill && (
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    disabled={state.inFlight}
+                    onClick={openNewBill}
+                    className="w-full min-h-[48px] rounded-xl bg-indigo-600 px-4 text-sm font-bold text-white shadow-sm hover:bg-indigo-700 active:bg-indigo-800 disabled:opacity-50"
+                  >
+                    + Create New Bill (Speak multiple items & save total)
+                  </button>
+                </div>
+              )}
+
               <MicButton
                 phase={state.phase}
                 supported={voiceSupported}
                 disabled={state.inFlight}
+                micLang={state.settings.micLang}
+                onChangeMicLang={(micLang) =>
+                  dispatch({ type: ACTIONS.SET_SETTINGS, payload: { micLang } })
+                }
                 onClick={toggleMic}
               />
 
@@ -213,6 +325,17 @@ export default function App() {
                 interim={state.interim}
                 lastTranscript={state.lastTranscript}
                 lastSpeak={state.lastSpeak}
+              />
+
+              <OpenBillCard
+                bill={state.activeBill}
+                customers={state.customers}
+                catalog={state.catalog}
+                disabled={state.inFlight}
+                onUpdateMeta={updateActiveBillMeta}
+                onAddManualItem={addManualItemToActiveBill}
+                onCloseBill={closeActiveBill}
+                onDiscardBill={discardActiveBill}
               />
 
               <PreviewCard
@@ -248,14 +371,53 @@ export default function App() {
             </>
           )}
 
+          {state.tab === "bills" && (
+            <BillsTab
+              bills={state.bills}
+              loading={state.billsLoading}
+              onRefresh={refreshBills}
+              onEditBill={(bill) =>
+                dispatch({ type: ACTIONS.SET_EDITING_BILL, payload: bill })
+              }
+              onResumeBill={(bill) => {
+                dispatch({ type: ACTIONS.SET_ACTIVE_BILL, payload: bill });
+                dispatch({ type: ACTIONS.SET_TAB, payload: "bill" });
+              }}
+              onNewBill={() => {
+                dispatch({ type: ACTIONS.SET_TAB, payload: "bill" });
+                openNewBill();
+              }}
+            />
+          )}
+
+          {state.tab === "products" && (
+            <ProductsTab
+              productSales={state.productSales}
+              loading={state.productSalesLoading}
+              onRefresh={refreshProductSales}
+            />
+          )}
+
+          {state.tab === "analytics" && (
+            <AnalyticsTab
+              analytics={state.analytics}
+              loading={state.analyticsLoading}
+              onRefresh={refreshAnalytics}
+            />
+          )}
+
           {state.tab === "ledger" && (
             <LedgerTab
               customers={state.customers}
               customersLoading={state.customersLoading}
               ledger={state.ledger}
+              customerProducts={state.customerProducts}
               ledgerLoading={state.ledgerLoading}
               onSelectCustomer={openCustomerLedger}
-              onBack={() => dispatch({ type: ACTIONS.SET_LEDGER, payload: null })}
+              onBack={() => {
+                dispatch({ type: ACTIONS.SET_LEDGER, payload: null });
+                dispatch({ type: ACTIONS.SET_CUSTOMER_PRODUCTS, payload: [] });
+              }}
               onRefresh={refreshCustomers}
             />
           )}
@@ -270,6 +432,26 @@ export default function App() {
           )}
         </main>
       </div>
+
+      <BillEditorModal
+        bill={state.editingBill}
+        customers={state.customers}
+        catalog={state.catalog}
+        onSaved={(updatedBill) => {
+          dispatch({ type: ACTIONS.SET_EDITING_BILL, payload: updatedBill });
+          if (state.activeBill && state.activeBill.id === updatedBill.id) {
+            dispatch({ type: ACTIONS.SET_ACTIVE_BILL, payload: updatedBill });
+          }
+          handleConfirmedSideEffects();
+        }}
+        onClose={() => dispatch({ type: ACTIONS.SET_EDITING_BILL, payload: null })}
+        onError={(msg) =>
+          dispatch({
+            type: ACTIONS.SET_BANNER,
+            payload: { type: "error", text: msg },
+          })
+        }
+      />
 
       <SettingsPanel
         open={state.settingsOpen}

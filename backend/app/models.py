@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db import Base
@@ -55,6 +55,8 @@ class Transaction(Base):
     cash_paise: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     credit_paise: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    status: Mapped[str] = mapped_column(String, nullable=False, default="closed")  # open | closed
+    transcript_log: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
     voided: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     replaces_id: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("transactions.id"), nullable=True
@@ -62,6 +64,36 @@ class Transaction(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
 
     customer: Mapped[Customer | None] = relationship(back_populates="transactions")
+    bill_items: Mapped[list[TransactionItem]] = relationship(
+        back_populates="transaction",
+        cascade="all, delete-orphan",
+    )
+
+
+class TransactionItem(Base):
+    """Normalized bill line item indexed by bill, customer, and catalog product."""
+
+    __tablename__ = "transaction_items"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    transaction_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("transactions.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    customer_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("customers.id"), nullable=True, index=True
+    )
+    catalog_item_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("catalog_items.id"), nullable=True, index=True
+    )
+    item_name: Mapped[str] = mapped_column(String, nullable=False, index=True)
+    qty: Mapped[float] = mapped_column(Float, nullable=False, default=1.0)
+    unit: Mapped[str] = mapped_column(String, nullable=False)
+    unit_price_paise: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    line_total_paise: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    spoken_transcript: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
+
+    transaction: Mapped[Transaction] = relationship(back_populates="bill_items")
 
 
 class PendingAction(Base):

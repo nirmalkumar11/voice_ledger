@@ -83,10 +83,23 @@ def get_settings() -> Settings:
     if not cors_origins:
         cors_origins = ["*"]
 
+    raw_model = os.getenv("MODEL_NAME", "").strip()
+    gemini_key = os.getenv("GEMINI_API_KEY", "")
+    anthropic_key = os.getenv("ANTHROPIC_API_KEY", "")
+    if gemini_key.strip() and gemini_key.strip().lower() not in _PLACEHOLDER_KEYS:
+        if not raw_model or raw_model.startswith("claude-") or raw_model == "gemini-2.0-flash":
+            model_name = "gemini-2.5-flash"
+        else:
+            model_name = raw_model
+    elif anthropic_key.strip() and anthropic_key.strip().lower() not in _PLACEHOLDER_KEYS:
+        model_name = raw_model or "claude-sonnet-5-5"
+    else:
+        model_name = raw_model or "gemini-2.5-flash"
+
     return Settings(
-        anthropic_api_key=os.getenv("ANTHROPIC_API_KEY", ""),
-        gemini_api_key=os.getenv("GEMINI_API_KEY", ""),
-        model_name=os.getenv("MODEL_NAME", "gemini-2.0-flash") or "gemini-2.0-flash",
+        anthropic_api_key=anthropic_key,
+        gemini_api_key=gemini_key,
+        model_name=model_name,
         database_url=os.getenv("DATABASE_URL", "sqlite:///./awaaz.db") or "sqlite:///./awaaz.db",
         cors_origins=cors_origins,
         llm_timeout_seconds=_parse_float(os.getenv("LLM_TIMEOUT_SECONDS"), 8.0),

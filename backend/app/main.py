@@ -12,9 +12,10 @@ from fastapi.responses import JSONResponse
 
 from app.config import get_settings
 from app.db import Base, SessionLocal, engine
-from app.routers import catalog, customers, parse, summary
+from app.routers import bills, catalog, customers, parse, summary
 from app.schemas import HealthResponse
 from app.seed import seed_database
+from app.services.bills_service import ensure_schema_and_backfill
 
 logging.basicConfig(
     level=logging.INFO,
@@ -27,6 +28,7 @@ logger = logging.getLogger("awaaz_khata")
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     """Initialize database schema and seed initial data on startup."""
     Base.metadata.create_all(bind=engine)
+    ensure_schema_and_backfill(engine, SessionLocal)
     settings = get_settings()
     if settings.seed_on_start:
         db = SessionLocal()
@@ -75,6 +77,7 @@ def create_app() -> FastAPI:
         return HealthResponse(status="ok", llm_enabled=get_settings().llm_enabled)
 
     app.include_router(parse.router)
+    app.include_router(bills.router)
     app.include_router(catalog.router)
     app.include_router(customers.router)
     app.include_router(summary.router)

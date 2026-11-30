@@ -5,41 +5,115 @@ function getSpeechRecognitionCtor() {
   return window.SpeechRecognition || window.webkitSpeechRecognition || null;
 }
 
+const SHORT_REPLY_RE =
+  /^(haan|ha|han|haa|haan ji|ha ji|yes|yeah|ok|okay|sahi|theek|thik|theek hai|nahi|nahin|no|cancel|हाँ|हां|हाँ जी|हां जी|जी|नहीं|नही|ना)$/i;
+
+/**
+ * Append a segment to an accumulated transcript while avoiding duplicate overlaps
+ * sometimes emitted by Android Chrome Web Speech API in continuous mode.
+ */
+function appendSegment(accumulated, segment) {
+  const seg = (segment || "").trim();
+  if (!seg) return accumulated;
+  if (!accumulated) return seg;
+  const accLower = accumulated.toLowerCase();
+  const segLower = seg.toLowerCase();
+  if (accLower === segLower || accLower.endsWith(" " + segLower)) {
+    return accumulated;
+  }
+  if (segLower.startsWith(accLower)) {
+    return seg;
+  }
+  return `${accumulated} ${seg}`.trim();
+}
+
+/**
+ * Build combined primary transcript, alternative full transcripts, and interim tail
+ * across ALL results in a SpeechRecognitionResultList.
+ */
+function collectResults(results) {
+  let finalText = "";
+  let interimText = "";
+  const segmentAlts = [];
+
+  for (let i = 0; i < results.length; i += 1) {
+    const res = results[i];
+    const top = res[0]?.transcript?.trim() || "";
+    if (!top) continue;
+
+    if (res.isFinal) {
+      finalText = appendSegment(finalText, top);
+      const alts = [];
+      for (let a = 0; a < res.length; a += 1) {
+        const alt = res[a]?.transcript?.trim();
+        if (alt && !alts.includes(alt)) {
+          alts.push(alt);
+        }
+      }
+      segmentAlts.push(alts.length > 0 ? alts : [top]);
+    } else {
+      interimText = appendSegment(interimText, top);
+    }
+  }
+
+  // Combine segment alternatives into full-utterance candidate strings (up to 5).
+  let candidates = [];
+  if (segmentAlts.length > 0) {
+    candidates = segmentAlts[0].slice(0, 5);
+    for (let s = 1; s < segmentAlts.length; s += 1) {
+      const nextSegs = segmentAlts[s];
+      const nextPrimary = nextSegs[0];
+      const updated = [];
+      for (const base of candidates) {
+        updated.push(appendSegment(base, nextPrimary));
+      }
+      for (let a = 1; a < nextSegs.length && updated.length < 5; a += 1) {
+        updated.push(appendSegment(candidates[0], nextSegs[a]));
+      }
+      candidates = updated;
+    }
+  }
+
+  const displayLive = appendSegment(finalText, interimText);
+  return {
+    finalText,
+    interimText,
+    displayLive,
+    candidates,
+  };
+}
+
 /**
  * Browser Web Speech API speech-to-text hook.
  *
- * Key design decisions:
- * - continuous:false  so the browser auto-stops after one utterance (saves
- *   quota and avoids the Chrome "ghost restart" bug on mobile).
- * - interimResults:true  so we can show live transcript while user speaks.
- * - Silence timer resets on EVERY interim event, not just on start, so an
- *   actively-speaking user never gets cut off.
- * - gotFinalRef gates onEndNoResult so we never double-fire after a good result.
- * - finalHandledRef prevents onend from calling onEndNoResult when onresult
- *   already delivered a final transcript (they sometimes race on Chrome).
+ * Uses continuous=true with a smart speech-end pause timer so natural pauses
+ * between customer name, items, and quantities don't cut off the sentence,
+ * while still finalizing quickly after the user finishes speaking.
  */
 export default function useSpeechRecognition() {
   const ctor = getSpeechRecognitionCtor();
   const supported = Boolean(ctor);
 
   const recognitionRef = useRef(null);
-  const silenceTimerRef = useRef(null);
+  const noSpeechTimerRef = useRef(null);
+  const endDebounceTimerRef = useRef(null);
   const manualStopRef = useRef(false);
-  const gotFinalRef = useRef(false);
-  const retriedLangRef = useRef(false);
-  // Tracks whether we have already dispatched a final result so onend
-  // does not emit a spurious "no-result" message.
   const finalHandledRef = useRef(false);
+  const retriedLangRef = useRef(false);
 
-  const clearSilenceTimer = useCallback(() => {
-    if (silenceTimerRef.current) {
-      clearTimeout(silenceTimerRef.current);
-      silenceTimerRef.current = null;
+  const clearTimers = useCallback(() => {
+    if (noSpeechTimerRef.current) {
+      clearTimeout(noSpeechTimerRef.current);
+      noSpeechTimerRef.current = null;
+    }
+    if (endDebounceTimerRef.current) {
+      clearTimeout(endDebounceTimerRef.current);
+      endDebounceTimerRef.current = null;
     }
   }, []);
 
   const stop = useCallback(() => {
-    clearSilenceTimer();
+    clearTimers();
     manualStopRef.current = true;
     const rec = recognitionRef.current;
     if (rec) {
@@ -49,11 +123,12 @@ export default function useSpeechRecognition() {
         // Ignore if already stopped
       }
     }
-  }, [clearSilenceTimer]);
+  }, [clearTimers]);
 
   const abort = useCallback(() => {
-    clearSilenceTimer();
+    clearTimers();
     manualStopRef.current = true;
+    finalHandledRef.current = true;
     const rec = recognitionRef.current;
     if (rec) {
       try {
@@ -63,7 +138,7 @@ export default function useSpeechRecognition() {
       }
       recognitionRef.current = null;
     }
-  }, [clearSilenceTimer]);
+  }, [clearTimers]);
 
   const start = useCallback(
     ({
@@ -77,7 +152,6 @@ export default function useSpeechRecognition() {
       const Recognition = getSpeechRecognitionCtor();
       if (!Recognition) return false;
 
-      // Kill any existing instance before starting a new one
       if (recognitionRef.current) {
         try {
           recognitionRef.current.abort();
@@ -87,74 +161,97 @@ export default function useSpeechRecognition() {
         recognitionRef.current = null;
       }
 
-      clearSilenceTimer();
+      clearTimers();
       manualStopRef.current = false;
-      gotFinalRef.current = false;
       finalHandledRef.current = false;
-
-      // resetSilenceTimer: called on every interim result so silence is
-      // measured from the LAST sound, not from when listening started.
-      const SILENCE_MS = auto ? 8000 : 10000;
-      const resetSilenceTimer = (rec) => {
-        clearSilenceTimer();
-        silenceTimerRef.current = setTimeout(() => {
-          manualStopRef.current = true;
-          try {
-            rec.stop();
-          } catch {
-            // Ignore
-          }
-          if (!finalHandledRef.current) {
-            onEndNoResult?.("Kuch sunai nahi diya. Dobara try karein.");
-          }
-        }, SILENCE_MS);
-      };
 
       const launch = (useLang) => {
         const rec = new Recognition();
         rec.lang = useLang;
         rec.interimResults = true;
-        rec.continuous = false; // let browser stop after one utterance
-        rec.maxAlternatives = 3; // get alternatives for better accuracy
+        rec.continuous = true;
+        rec.maxAlternatives = 5;
 
-        rec.onresult = (event) => {
-          // Reset silence timer on every speech event (user is still talking)
-          resetSilenceTimer(rec);
+        let latestFinal = "";
+        let latestInterim = "";
+        let latestCandidates = [];
+        let heardAnySpeech = false;
 
-          let interimText = "";
-          for (let i = event.resultIndex; i < event.results.length; i += 1) {
-            const res = event.results[i];
-            // Pick the top alternative
-            const transcript = res[0]?.transcript?.trim() || "";
-            if (res.isFinal) {
-              if (transcript) {
-                clearSilenceTimer();
-                gotFinalRef.current = true;
-                finalHandledRef.current = true;
-                // Keep ref so onend identity check still works
-                onFinal?.(transcript);
-                return;
-              }
-              // Empty final result – treat as no-speech
-            } else {
-              interimText += transcript + " ";
+        const commitAndStop = () => {
+          if (finalHandledRef.current) return;
+          clearTimers();
+
+          const full = appendSegment(latestFinal, latestInterim).trim();
+          const finalCandidates = [];
+          for (const c of latestCandidates) {
+            const merged = latestInterim ? appendSegment(c, latestInterim) : c;
+            if (merged && !finalCandidates.includes(merged)) {
+              finalCandidates.push(merged);
             }
           }
-          if (interimText.trim()) {
-            onInterim?.(interimText.trim());
+          if (full && !finalCandidates.includes(full)) {
+            finalCandidates.unshift(full);
+          }
+
+          if (finalCandidates.length === 0) {
+            return;
+          }
+
+          finalHandledRef.current = true;
+          try {
+            rec.stop();
+          } catch {
+            // Ignore
+          }
+          onFinal?.(finalCandidates);
+        };
+
+        const scheduleEndDebounce = (delayMs) => {
+          if (endDebounceTimerRef.current) {
+            clearTimeout(endDebounceTimerRef.current);
+          }
+          endDebounceTimerRef.current = setTimeout(() => {
+            commitAndStop();
+          }, delayMs);
+        };
+
+        rec.onresult = (event) => {
+          if (finalHandledRef.current) return;
+
+          if (noSpeechTimerRef.current) {
+            clearTimeout(noSpeechTimerRef.current);
+            noSpeechTimerRef.current = null;
+          }
+
+          const { finalText, interimText, displayLive, candidates } =
+            collectResults(event.results);
+
+          latestFinal = finalText;
+          latestInterim = interimText;
+          latestCandidates = candidates;
+
+          if (displayLive) {
+            heardAnySpeech = true;
+            onInterim?.(displayLive);
+          }
+
+          // Commit fast for crisp 1-word answers like "haan"/"nahi" when finalized;
+          // otherwise wait 1400ms after last speech activity so natural pauses work.
+          if (finalText && !interimText && SHORT_REPLY_RE.test(finalText)) {
+            scheduleEndDebounce(450);
+          } else if (displayLive) {
+            scheduleEndDebounce(1400);
           }
         };
 
         rec.onerror = (event) => {
-          clearSilenceTimer();
+          clearTimers();
           const code = event?.error || "";
 
-          // "aborted" fires when we call rec.abort() ourselves – ignore
           if (code === "aborted") {
             return;
           }
 
-          // Retry with English if the requested language is not supported
           if (
             code === "language-not-supported" &&
             !retriedLangRef.current &&
@@ -166,8 +263,13 @@ export default function useSpeechRecognition() {
             return;
           }
 
-          // Mark as handled so onend does not double-fire
-          gotFinalRef.current = true;
+          // If we already captured spoken text before a trailing error, deliver it!
+          const captured = appendSegment(latestFinal, latestInterim).trim();
+          if (captured && !finalHandledRef.current) {
+            commitAndStop();
+            return;
+          }
+
           finalHandledRef.current = true;
           if (recognitionRef.current === rec) {
             recognitionRef.current = null;
@@ -188,7 +290,7 @@ export default function useSpeechRecognition() {
               code,
               disableAutoListen: true,
               message:
-                "Mic ki permission band hai. Address bar mein mic Allow karein aur dobara try karein.",
+                "Mic ki permission band hai. Address bar me mic allow karein aur dobara try karein.",
             });
           } else if (code === "network") {
             onError?.({
@@ -205,31 +307,63 @@ export default function useSpeechRecognition() {
         };
 
         rec.onend = () => {
-          clearSilenceTimer();
+          clearTimers();
           if (recognitionRef.current === rec) {
             recognitionRef.current = null;
           }
-          // Only fire onEndNoResult if we never got a final transcript
-          // AND the stop was not triggered by us (manualStop without a result)
-          if (!finalHandledRef.current && !manualStopRef.current) {
+
+          if (finalHandledRef.current) {
+            return;
+          }
+
+          // If Chrome ended (via manual stop or natural end) and we have speech, commit it!
+          const captured = appendSegment(latestFinal, latestInterim).trim();
+          if (captured) {
+            const finalCandidates = [];
+            for (const c of latestCandidates) {
+              const merged = latestInterim
+                ? appendSegment(c, latestInterim)
+                : c;
+              if (merged && !finalCandidates.includes(merged)) {
+                finalCandidates.push(merged);
+              }
+            }
+            if (!finalCandidates.includes(captured)) {
+              finalCandidates.unshift(captured);
+            }
+            finalHandledRef.current = true;
+            onFinal?.(finalCandidates);
+            return;
+          }
+
+          if (!manualStopRef.current && !heardAnySpeech) {
             onEndNoResult?.("Kuch sunai nahi diya. Dobara try karein.");
-          } else if (!finalHandledRef.current && manualStopRef.current) {
-            // User tapped stop before speaking – silent end, no banner
+          } else {
             onEndNoResult?.(null);
           }
-          // If finalHandledRef.current is true, onFinal already ran – do nothing
         };
 
         recognitionRef.current = rec;
         try {
           rec.start();
-          // Start the initial silence timer (resets on each interim result)
-          resetSilenceTimer(rec);
+          const initialWaitMs = auto ? 8000 : 10000;
+          noSpeechTimerRef.current = setTimeout(() => {
+            if (heardAnySpeech || finalHandledRef.current) return;
+            manualStopRef.current = false;
+            try {
+              rec.stop();
+            } catch {
+              // Ignore
+            }
+            if (!finalHandledRef.current) {
+              finalHandledRef.current = true;
+              onEndNoResult?.("Kuch sunai nahi diya. Dobara try karein.");
+            }
+          }, initialWaitMs);
           return true;
-        } catch (err) {
+        } catch {
           recognitionRef.current = null;
-          clearSilenceTimer();
-          // InvalidStateError = already started; just return false
+          clearTimers();
           return false;
         }
       };
@@ -237,10 +371,9 @@ export default function useSpeechRecognition() {
       retriedLangRef.current = false;
       return launch(lang);
     },
-    [clearSilenceTimer]
+    [clearTimers]
   );
 
-  // Cleanup on unmount
   useEffect(() => {
     return () => {
       abort();

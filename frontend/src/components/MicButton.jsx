@@ -8,7 +8,14 @@ const STATUS_LINES = {
   unsupported: "Voice input ke liye Chrome ya Edge use karein",
 };
 
-export default function MicButton({ phase, supported, disabled, onClick }) {
+export default function MicButton({
+  phase,
+  supported,
+  disabled,
+  micLang,
+  onChangeMicLang,
+  onClick,
+}) {
   const effectiveState = !supported ? "unsupported" : phase;
 
   let buttonClass =
@@ -136,6 +143,39 @@ export default function MicButton({ phase, supported, disabled, onClick }) {
       <p className="mt-2 text-sm font-semibold text-slate-700 text-center">
         {STATUS_LINES[effectiveState] || STATUS_LINES.idle}
       </p>
+
+      {supported && onChangeMicLang && (
+        <div
+          role="group"
+          aria-label="Mic language"
+          className="mt-2 inline-flex rounded-full border border-slate-200 bg-white p-0.5 shadow-sm"
+        >
+          <button
+            type="button"
+            disabled={disabled || effectiveState === "listening"}
+            onClick={() => onChangeMicLang("hi-IN")}
+            className={`min-h-[48px] px-3.5 rounded-full text-xs font-semibold transition-colors disabled:opacity-60 ${
+              micLang === "hi-IN"
+                ? "bg-indigo-600 text-white"
+                : "text-slate-600 hover:text-slate-900"
+            }`}
+          >
+            Hindi (hi-IN)
+          </button>
+          <button
+            type="button"
+            disabled={disabled || effectiveState === "listening"}
+            onClick={() => onChangeMicLang("en-IN")}
+            className={`min-h-[48px] px-3.5 rounded-full text-xs font-semibold transition-colors disabled:opacity-60 ${
+              micLang === "en-IN"
+                ? "bg-indigo-600 text-white"
+                : "text-slate-600 hover:text-slate-900"
+            }`}
+          >
+            English (en-IN)
+          </button>
+        </div>
+      )}
     </div>
   );
 }

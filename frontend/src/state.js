@@ -16,7 +16,14 @@ export function loadSettings() {
     const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
     if (!raw) return { ...DEFAULT_SETTINGS };
     const parsed = JSON.parse(raw);
-    return { ...DEFAULT_SETTINGS, ...parsed };
+    const merged = { ...DEFAULT_SETTINGS, ...parsed };
+    if (merged.micLang !== "hi-IN" && merged.micLang !== "en-IN") {
+      merged.micLang = DEFAULT_SETTINGS.micLang;
+    }
+    if (merged.replyLang !== "hinglish" && merged.replyLang !== "en") {
+      merged.replyLang = DEFAULT_SETTINGS.replyLang;
+    }
+    return merged;
   } catch {
     return { ...DEFAULT_SETTINGS };
   }
@@ -31,7 +38,7 @@ export function saveSettings(settings) {
 }
 
 export const initialState = {
-  tab: "bill", // "bill" | "ledger" | "summary"
+  tab: "bill", // "bill" | "bills" | "products" | "analytics" | "ledger" | "summary"
   phase: "idle", // "idle" | "listening" | "thinking" | "speaking"
   interim: "",
   lastTranscript: "",
@@ -44,12 +51,23 @@ export const initialState = {
   settings: loadSettings(),
   online: typeof navigator !== "undefined" ? navigator.onLine : true,
   health: { ok: false, llmEnabled: false, checked: false },
+  catalog: [],
   customers: [],
   customersLoading: false,
   summary: null,
   summaryLoading: false,
   ledger: null,
+  customerProducts: [],
   ledgerLoading: false,
+  activeBill: null,
+  activeBillPendingId: null,
+  bills: [],
+  billsLoading: false,
+  editingBill: null,
+  productSales: [],
+  productSalesLoading: false,
+  analytics: null,
+  analyticsLoading: false,
   inFlight: false,
   settingsOpen: false,
   usedMicInSession: false,
@@ -73,12 +91,23 @@ export const ACTIONS = {
   TOGGLE_SETTINGS: "TOGGLE_SETTINGS",
   SET_ONLINE: "SET_ONLINE",
   SET_HEALTH: "SET_HEALTH",
+  SET_CATALOG: "SET_CATALOG",
   SET_CUSTOMERS: "SET_CUSTOMERS",
   SET_CUSTOMERS_LOADING: "SET_CUSTOMERS_LOADING",
   SET_SUMMARY: "SET_SUMMARY",
   SET_SUMMARY_LOADING: "SET_SUMMARY_LOADING",
   SET_LEDGER: "SET_LEDGER",
+  SET_CUSTOMER_PRODUCTS: "SET_CUSTOMER_PRODUCTS",
   SET_LEDGER_LOADING: "SET_LEDGER_LOADING",
+  SET_ACTIVE_BILL: "SET_ACTIVE_BILL",
+  SET_ACTIVE_BILL_PENDING: "SET_ACTIVE_BILL_PENDING",
+  SET_BILLS: "SET_BILLS",
+  SET_BILLS_LOADING: "SET_BILLS_LOADING",
+  SET_EDITING_BILL: "SET_EDITING_BILL",
+  SET_PRODUCT_SALES: "SET_PRODUCT_SALES",
+  SET_PRODUCT_SALES_LOADING: "SET_PRODUCT_SALES_LOADING",
+  SET_ANALYTICS: "SET_ANALYTICS",
+  SET_ANALYTICS_LOADING: "SET_ANALYTICS_LOADING",
   SET_USED_MIC: "SET_USED_MIC",
   DISABLE_SESSION_AUTO_LISTEN: "DISABLE_SESSION_AUTO_LISTEN",
 };
@@ -120,6 +149,7 @@ export function reducer(state, action) {
         pendingId: null,
         preview: null,
         clarification: null,
+        activeBillPendingId: null,
       };
     case ACTIONS.SET_LAST_SPEAK:
       return { ...state, lastSpeak: action.payload };
@@ -142,6 +172,8 @@ export function reducer(state, action) {
       return { ...state, online: action.payload };
     case ACTIONS.SET_HEALTH:
       return { ...state, health: { ...action.payload, checked: true } };
+    case ACTIONS.SET_CATALOG:
+      return { ...state, catalog: action.payload };
     case ACTIONS.SET_CUSTOMERS:
       return { ...state, customers: action.payload, customersLoading: false };
     case ACTIONS.SET_CUSTOMERS_LOADING:
@@ -152,8 +184,36 @@ export function reducer(state, action) {
       return { ...state, summaryLoading: action.payload };
     case ACTIONS.SET_LEDGER:
       return { ...state, ledger: action.payload, ledgerLoading: false };
+    case ACTIONS.SET_CUSTOMER_PRODUCTS:
+      return { ...state, customerProducts: action.payload };
     case ACTIONS.SET_LEDGER_LOADING:
       return { ...state, ledgerLoading: action.payload };
+    case ACTIONS.SET_ACTIVE_BILL:
+      return { ...state, activeBill: action.payload };
+    case ACTIONS.SET_ACTIVE_BILL_PENDING:
+      return {
+        ...state,
+        activeBillPendingId: action.payload.pendingId,
+        clarification: action.payload.clarification || null,
+      };
+    case ACTIONS.SET_BILLS:
+      return { ...state, bills: action.payload, billsLoading: false };
+    case ACTIONS.SET_BILLS_LOADING:
+      return { ...state, billsLoading: action.payload };
+    case ACTIONS.SET_EDITING_BILL:
+      return { ...state, editingBill: action.payload };
+    case ACTIONS.SET_PRODUCT_SALES:
+      return {
+        ...state,
+        productSales: action.payload,
+        productSalesLoading: false,
+      };
+    case ACTIONS.SET_PRODUCT_SALES_LOADING:
+      return { ...state, productSalesLoading: action.payload };
+    case ACTIONS.SET_ANALYTICS:
+      return { ...state, analytics: action.payload, analyticsLoading: false };
+    case ACTIONS.SET_ANALYTICS_LOADING:
+      return { ...state, analyticsLoading: action.payload };
     case ACTIONS.SET_USED_MIC:
       return { ...state, usedMicInSession: action.payload };
     case ACTIONS.DISABLE_SESSION_AUTO_LISTEN:

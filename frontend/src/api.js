@@ -63,6 +63,10 @@ export function cancel(pendingId) {
   );
 }
 
+export function catalog() {
+  return request(() => client.get("/api/catalog"));
+}
+
 export function customers() {
   return request(() => client.get("/api/customers"));
 }
@@ -73,4 +77,61 @@ export function ledger(id) {
 
 export function summaryToday() {
   return request(() => client.get("/api/summary/today"));
+}
+
+export function openBill(payload = {}) {
+  return request(() => client.post("/api/bills/open", payload));
+}
+
+export function listBills(status = "all") {
+  return request(() => client.get(`/api/bills?status=${encodeURIComponent(status)}`));
+}
+
+export function getBill(billId) {
+  return request(() => client.get(`/api/bills/${billId}`));
+}
+
+export function speakIntoBill(
+  billId,
+  transcript,
+  pendingId = null,
+  replyLang = "hinglish"
+) {
+  return request(() =>
+    client.post(`/api/bills/${billId}/speak`, {
+      transcript,
+      pending_id: pendingId,
+      reply_lang: replyLang,
+    })
+  );
+}
+
+export function addBillItem(billId, item) {
+  return request(() => client.post(`/api/bills/${billId}/items`, item));
+}
+
+export function updateBill(billId, payload) {
+  return request(() => client.put(`/api/bills/${billId}`, payload));
+}
+
+export function closeBill(billId, replyLang = "hinglish") {
+  return request(() =>
+    client.post(`/api/bills/${billId}/close?reply_lang=${encodeURIComponent(replyLang)}`)
+  );
+}
+
+export function discardBill(billId) {
+  return request(() => client.delete(`/api/bills/${billId}`));
+}
+
+export function productSales() {
+  return request(() => client.get("/api/sales/products"));
+}
+
+export function customerProducts(customerId) {
+  return request(() => client.get(`/api/sales/customers/${customerId}/products`));
+}
+
+export function salesAnalytics(days = 7) {
+  return request(() => client.get(`/api/sales/analytics?days=${days}`));
 }

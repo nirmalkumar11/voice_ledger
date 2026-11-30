@@ -32,6 +32,7 @@ def list_transactions(
     """Return latest transactions ordered newest first."""
     txs = (
         db.query(Transaction)
+        .filter(Transaction.status == "closed")
         .order_by(Transaction.created_at.desc(), Transaction.id.desc())
         .limit(limit)
         .all()

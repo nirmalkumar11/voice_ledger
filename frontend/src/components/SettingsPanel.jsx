@@ -46,7 +46,7 @@ export default function SettingsPanel({
               onChange={(e) => onChange({ micLang: e.target.value })}
               className="w-full min-h-[48px] rounded-xl border border-slate-300 bg-white px-3 text-sm font-medium text-slate-900"
             >
-              <option value="hi-IN">Hindi (hi-IN)</option>
+              <option value="hi-IN">Hindi / Hinglish (hi-IN)</option>
               <option value="en-IN">English India (en-IN)</option>
             </select>
           </div>

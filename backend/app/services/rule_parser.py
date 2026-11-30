@@ -13,6 +13,7 @@ from app.services import matcher, numbers, units
 _PAYMENT_WORDS = {
     "diye",
     "diya",
+    "di",
     "jama",
     "chuka",
     "chukaya",
@@ -21,10 +22,14 @@ _PAYMENT_WORDS = {
     "payment",
     "दिए",
     "दिया",
+    "दी",
+    "दिये",
     "जमा",
     "चुका",
     "चुकाया",
     "मिले",
+    "पेमेंट",
+    "पेड",
     "mile",
 }
 _PAYMENT_PHRASES = ("de gaya", "de gayi", "दे गया", "दे गई")
@@ -38,6 +43,7 @@ _BALANCE_WORDS = {
     "owes",
     "बाकी",
     "बकाया",
+    "बैलेंस",
     "हिसाब",
     "hisaab",
     "hisab",
@@ -54,6 +60,7 @@ _SUMMARY_WORDS = {
     "आज",
     "बिक्री",
     "हिसाब",
+    "समरी",
 }
 
 _FLAT_CREDIT_WORDS = {
@@ -65,6 +72,8 @@ _FLAT_CREDIT_WORDS = {
     "खाते",
     "खाता",
     "उधार",
+    "उदार",
+    "क्रेडिट",
     "लिख",
 }
 _FLAT_CREDIT_PHRASES = ("likh do", "लिख दो", "likh de", "लिख दे")
@@ -76,6 +85,8 @@ _CREDIT_PAYMENT_TYPE_WORDS = {
     "khate",
     "khata",
     "उधार",
+    "उदार",
+    "क्रेडिट",
     "खाते",
     "खाता",
 }

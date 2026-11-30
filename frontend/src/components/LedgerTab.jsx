@@ -1,5 +1,5 @@
 import React from "react";
-import { formatDateIST, formatRupees } from "../utils/format";
+import { formatDateIST, formatQty, formatRupees } from "../utils/format";
 
 function formatCustomerBalance(balance) {
   const num = Number(balance || 0);
@@ -25,6 +25,7 @@ export default function LedgerTab({
   customers,
   customersLoading,
   ledger,
+  customerProducts,
   ledgerLoading,
   onSelectCustomer,
   onBack,
@@ -40,6 +41,7 @@ export default function LedgerTab({
 
   if (ledger) {
     const entries = Array.isArray(ledger.entries) ? ledger.entries : [];
+    const products = Array.isArray(customerProducts) ? customerProducts : [];
     const balInfo = formatCustomerBalance(ledger.balance);
 
     return (
@@ -75,6 +77,32 @@ export default function LedgerTab({
             <div className={`text-xl ${balInfo.cls}`}>{balInfo.text}</div>
           </div>
         </div>
+
+        {products.length > 0 && (
+          <div className="rounded-2xl border border-slate-200 bg-white p-3.5 space-y-2">
+            <h3 className="text-xs font-bold uppercase tracking-wide text-slate-500">
+              Products Bought (Customer-wise)
+            </h3>
+            <div className="flex flex-wrap gap-2">
+              {products.map((p) => (
+                <div
+                  key={`${p.item_name}-${p.unit}`}
+                  className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs"
+                >
+                  <span className="font-bold text-slate-900">
+                    {p.item_name}
+                  </span>{" "}
+                  <span className="text-slate-600">
+                    {formatQty(p.total_qty, p.unit)}
+                  </span>{" "}
+                  <span className="font-semibold text-indigo-700">
+                    ({formatRupees(p.total_revenue)})
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
         {entries.length === 0 ? (
           <div className="rounded-2xl border border-slate-200 bg-white p-6 text-center text-sm text-slate-600">

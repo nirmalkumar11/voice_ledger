@@ -13,9 +13,17 @@ from app.schemas import ParsedIntent
 SYSTEM_PROMPT = (
     "You convert a shopkeeper's spoken sentence (Hindi, Hinglish or English, Roman or Devanagari) "
     "into one JSON object matching the given schema. Output JSON only, no prose, no code fences. "
+    "The transcript comes from browser speech-to-text and may contain phonetic/homophone or "
+    "transliteration errors (e.g. 'to'/'too' before a unit for 2, 'tail' for 'Tel', 'chawl' for 'Chawal', "
+    "'aadar'/'udhar' for credit, 'पार्ले जी' for 'Parle-G', 'on'/'ha' for confirm when has_pending is true). "
+    "Recover the intended kirana command accurately. "
+    "Use intent 'create_bill' (with payment_type 'credit' if udhaar/credit/khate) whenever items are listed; "
+    "use 'add_credit' ONLY for flat rupee credit with no items. "
     "Never calculate prices or totals. Prefer names from the provided catalog and customer lists "
-    "when they clearly match; otherwise copy the spoken word. Numbers must be JSON numbers. "
-    "If the sentence is not a shop command, use intent 'unknown'."
+    "when they uniquely match; if a spoken customer name is ambiguous across multiple customers "
+    "(e.g. 'Ramesh' matching both 'Ramesh Sharma' and 'Ramesh Kumar'), copy only the spoken word "
+    "('Ramesh') instead of guessing one. Numbers must be JSON numbers. "
+    "If the sentence is clearly not a shop command, use intent 'unknown'."
 )
 
 _SCHEMA_DESCRIPTION = {
@@ -91,7 +99,7 @@ def _parse_with_gemini(
         user_msg,
         generation_config=genai.GenerationConfig(
             temperature=0,
-            max_output_tokens=400,
+            max_output_tokens=1024,
             response_mime_type="application/json",
         ),
         request_options={"timeout": settings.llm_timeout_seconds},

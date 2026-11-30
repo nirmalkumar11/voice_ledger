@@ -13,13 +13,16 @@ from sqlalchemy.orm import Session
 from app.config import Settings, get_settings
 from app.models import CatalogItem, Customer, PendingAction, Transaction, utcnow
 from app.schemas import ParsedIntent, ParsedItem, PreviewLine
-from app.services import billing, ledger, matcher, numbers, parser_service, rule_parser, speak, units
+from app.services import billing, bills_service, ledger, matcher, numbers, parser_service, rule_parser, speak, units
 
 CONFIRM_WORDS = {
     "haan",
     "ha",
     "han",
     "haa",
+    "haan ji",
+    "ha ji",
+    "hanji",
     "yes",
     "yeah",
     "ok",
@@ -33,16 +36,28 @@ CONFIRM_WORDS = {
     "confirm",
     "हाँ",
     "हां",
+    "हा",
+    "हाँ जी",
+    "हां जी",
+    "जी हाँ",
+    "जी हां",
     "जी",
     "सही",
     "ठीक",
     "ठीक है",
     "कर दो",
+    "ओके",
+    "यस",
+    "कन्फर्म",
+    "सेव",
+    "सेव करो",
+    "सेव कर दो",
 }
 
 CANCEL_WORDS = {
     "nahi",
     "nahin",
+    "nahi ji",
     "no",
     "cancel",
     "rehne do",
@@ -50,6 +65,8 @@ CANCEL_WORDS = {
     "chhodo",
     "नहीं",
     "नही",
+    "ना",
+    "नहीं जी",
     "रहने दो",
     "मत करो",
     "कैंसिल",
@@ -213,11 +230,13 @@ def confirm_pending(
             cash_paise=cash_p,
             credit_paise=credit_p,
             note=None,
+            status="closed",
             voided=False,
             replaces_id=replaces_id,
         )
         db.add(tx)
         db.flush()
+        bills_service.sync_transaction_items(db, tx)
 
         pending.status = "confirmed"
         pending.transaction_id = tx.id
@@ -875,8 +894,12 @@ def handle_parse(
             db, draft, None, parser_used, reply_lang, cfg, note=note
         )
 
-    # Correction on active pending
+    # Confirm / Cancel / Correction on active pending
     if has_active_confirm and active_pending is not None:
+        if parsed.intent == "confirm":
+            return confirm_pending(db, active_pending.id, reply_lang=reply_lang)
+        if parsed.intent == "cancel":
+            return cancel_pending(db, active_pending.id, reply_lang=reply_lang)
         if parsed.intent == "correct_last":
             draft = json.loads(active_pending.draft_json)
             draft = _apply_correction(db, draft, parsed, cfg)
@@ -891,7 +914,7 @@ def handle_parse(
     if parsed.intent == "correct_last":
         last_tx = (
             db.query(Transaction)
-            .filter(Transaction.voided.is_(False))
+            .filter(Transaction.voided.is_(False), Transaction.status == "closed")
             .order_by(Transaction.id.desc())
             .first()
         )
@@ -907,6 +930,9 @@ def handle_parse(
         return _resolve_and_preview(db, draft, None, parser_used, reply_lang, cfg, note=note)
 
     if parsed.intent in {"create_bill", "add_credit", "record_payment"}:
+        # Guard: if an LLM returns add_credit with items and no flat amount, treat as credit bill
+        if parsed.intent == "add_credit" and parsed.items and parsed.amount is None:
+            parsed = parsed.model_copy(update={"intent": "create_bill", "payment_type": "credit"})
         draft = _draft_from_parsed(parsed)
         return _resolve_and_preview(db, draft, None, parser_used, reply_lang, cfg, note=note)
 
