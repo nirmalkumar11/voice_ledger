@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef } from "react";
 import * as api from "../api";
 import { ACTIONS } from "../state";
-import useSpeechRecognition from "./useSpeechRecognition";
+import useCustomSTT from "./useCustomSTT";
+import useSpeechRecognition from "./useSpeechRecognition"; // browser fallback
 import useSpeechSynthesis from "./useSpeechSynthesis";
 
 const CONFIRM_CANCEL_EXACT = new Set([
@@ -157,7 +158,12 @@ function pickBestAlternative(candidates, { hasPending, customerNames }) {
  * continuous "New Bill" open-bill accumulation sessions.
  */
 export default function useVoiceFlow(state, dispatch, { onConfirmed } = {}) {
-  const recognition = useSpeechRecognition();
+  // Primary: AWS Transcribe (MediaRecorder → S3 → Transcribe → text)
+  const customSTT = useCustomSTT();
+  // Fallback: browser Web Speech API (used only if MediaRecorder not supported)
+  const browserSTT = useSpeechRecognition();
+  // Pick whichever is supported — customSTT preferred for accuracy
+  const recognition = customSTT.supported ? customSTT : browserSTT;
   const synthesis = useSpeechSynthesis();
 
   const stateRef = useRef(state);

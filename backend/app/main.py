@@ -12,7 +12,7 @@ from fastapi.responses import JSONResponse
 
 from app.config import get_settings
 from app.db import Base, SessionLocal, engine
-from app.routers import bills, catalog, customers, parse, summary
+from app.routers import bills, catalog, customers, parse, summary, stt
 from app.schemas import HealthResponse
 from app.seed import seed_database
 from app.services.bills_service import ensure_schema_and_backfill
@@ -81,6 +81,7 @@ def create_app() -> FastAPI:
     app.include_router(catalog.router)
     app.include_router(customers.router)
     app.include_router(summary.router)
+    app.include_router(stt.router)
 
     return app
 
