@@ -67,7 +67,7 @@ export default function useVoiceFlow(state, dispatch, { onConfirmed } = {}) {
           if (!stateRef.current.inFlight && stateRef.current.phase !== "listening") {
             startListeningRef.current?.({ auto: true });
           }
-        }, 300);
+        }, 500); // 500ms: enough for Chrome speechSynthesis to fully release the mic
       } else {
         dispatch({ type: ACTIONS.SET_PHASE, payload: "idle" });
       }
@@ -254,13 +254,16 @@ export default function useVoiceFlow(state, dispatch, { onConfirmed } = {}) {
     if (!recognition.supported || current.inFlight) return;
 
     if (current.phase === "listening") {
+      // Stop listening – onEndNoResult(null) will be called by the hook,
+      // which already resets phase to idle via onEndNoResult handler.
+      // We also force-reset here in case onend fires before our handler.
       recognition.stop();
       dispatch({ type: ACTIONS.SET_INTERIM, payload: "" });
       dispatch({ type: ACTIONS.SET_PHASE, payload: "idle" });
       return;
     }
 
-    // Barge-in when speaking
+    // Barge-in when speaking: cancel TTS and start listening immediately
     if (current.phase === "speaking") {
       synthesis.stop();
       startListening({ auto: false });
