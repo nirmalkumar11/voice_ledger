@@ -1,0 +1,166 @@
+"""LLM parser supporting Google Gemini (primary) and Anthropic Claude (fallback)."""
+
+from __future__ import annotations
+
+import json
+import re
+from typing import Sequence
+
+from app.config import Settings
+from app.models import CatalogItem, Customer
+from app.schemas import ParsedIntent
+
+SYSTEM_PROMPT = (
+    "You convert a shopkeeper's spoken sentence (Hindi, Hinglish or English, Roman or Devanagari) "
+    "into one JSON object matching the given schema. Output JSON only, no prose, no code fences. "
+    "Never calculate prices or totals. Prefer names from the provided catalog and customer lists "
+    "when they clearly match; otherwise copy the spoken word. Numbers must be JSON numbers. "
+    "If the sentence is not a shop command, use intent 'unknown'."
+)
+
+_SCHEMA_DESCRIPTION = {
+    "intent": (
+        "one of: create_bill, add_credit, record_payment, query_balance, "
+        "daily_summary, correct_last, confirm, cancel, unknown"
+    ),
+    "customer": "string or null",
+    "items": [
+        {
+            "name": "string or null",
+            "qty": "number or null",
+            "unit": "kg|g|l|ml|packet|piece|dozen or null",
+        }
+    ],
+    "payment_type": "cash | credit | null",
+    "amount": "number or null",
+}
+
+
+def _strip_code_fences(raw: str) -> str:
+    """Remove optional markdown code fences around JSON output."""
+    text = raw.strip()
+    text = re.sub(r"^```(?:json)?\s*", "", text, flags=re.IGNORECASE)
+    text = re.sub(r"\s*```$", "", text)
+    return text.strip()
+
+
+def _build_user_message(
+    transcript: str,
+    catalog: Sequence[CatalogItem],
+    customers: Sequence[Customer],
+    has_pending: bool,
+) -> str:
+    """Build the user-facing message payload as a JSON string."""
+    catalog_desc = [f"{item.name} ({item.unit})" for item in catalog]
+    customer_names = [cust.name for cust in customers]
+    return json.dumps(
+        {
+            "transcript": transcript,
+            "catalog_items": catalog_desc,
+            "customers": customer_names,
+            "has_pending": has_pending,
+            "schema": _SCHEMA_DESCRIPTION,
+        },
+        ensure_ascii=False,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Gemini parser
+# ---------------------------------------------------------------------------
+
+def _parse_with_gemini(
+    transcript: str,
+    catalog: Sequence[CatalogItem],
+    customers: Sequence[Customer],
+    *,
+    has_pending: bool,
+    settings: Settings,
+) -> ParsedIntent:
+    """Call the Google Gemini API and validate the returned JSON into ParsedIntent."""
+    import google.generativeai as genai  # type: ignore[import]
+
+    genai.configure(api_key=settings.gemini_api_key)
+    model = genai.GenerativeModel(
+        model_name=settings.model_name,
+        system_instruction=SYSTEM_PROMPT,
+    )
+
+    user_msg = _build_user_message(transcript, catalog, customers, has_pending)
+    response = model.generate_content(
+        user_msg,
+        generation_config=genai.GenerationConfig(
+            temperature=0,
+            max_output_tokens=400,
+            response_mime_type="application/json",
+        ),
+        request_options={"timeout": settings.llm_timeout_seconds},
+    )
+
+    raw_text = response.text or ""
+    cleaned = _strip_code_fences(raw_text)
+    data = json.loads(cleaned)
+    return ParsedIntent.model_validate(data)
+
+
+# ---------------------------------------------------------------------------
+# Anthropic (Claude) parser — kept as optional fallback if someone has a key
+# ---------------------------------------------------------------------------
+
+def _parse_with_anthropic(
+    transcript: str,
+    catalog: Sequence[CatalogItem],
+    customers: Sequence[Customer],
+    *,
+    has_pending: bool,
+    settings: Settings,
+) -> ParsedIntent:
+    """Call the Anthropic Claude API and validate the returned JSON into ParsedIntent."""
+    import anthropic  # type: ignore[import]
+
+    client = anthropic.Anthropic(
+        api_key=settings.anthropic_api_key,
+        timeout=settings.llm_timeout_seconds,
+    )
+    user_msg = _build_user_message(transcript, catalog, customers, has_pending)
+    response = client.messages.create(
+        model=settings.model_name,
+        max_tokens=400,
+        temperature=0,
+        system=SYSTEM_PROMPT,
+        messages=[{"role": "user", "content": user_msg}],
+    )
+
+    raw_text = ""
+    for block in response.content:
+        if getattr(block, "type", None) == "text":
+            raw_text += block.text
+
+    cleaned = _strip_code_fences(raw_text)
+    data = json.loads(cleaned)
+    return ParsedIntent.model_validate(data)
+
+
+# ---------------------------------------------------------------------------
+# Public entry point
+# ---------------------------------------------------------------------------
+
+def parse_with_llm(
+    transcript: str,
+    catalog: Sequence[CatalogItem],
+    customers: Sequence[Customer],
+    *,
+    has_pending: bool,
+    settings: Settings,
+) -> ParsedIntent:
+    """Dispatch to Gemini or Anthropic depending on which key is configured."""
+    provider = settings.llm_provider
+    if provider == "gemini":
+        return _parse_with_gemini(
+            transcript, catalog, customers, has_pending=has_pending, settings=settings
+        )
+    if provider == "anthropic":
+        return _parse_with_anthropic(
+            transcript, catalog, customers, has_pending=has_pending, settings=settings
+        )
+    raise RuntimeError("No LLM provider configured")
