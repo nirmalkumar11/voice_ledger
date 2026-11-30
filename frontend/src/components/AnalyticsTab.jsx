@@ -1,7 +1,9 @@
-import React from "react";
+import React, { useState } from "react";
 import { formatQty, formatRupees } from "../utils/format";
 
 function DailySalesChart({ series }) {
+  const [activeIdx, setActiveIdx] = useState(null);
+
   if (!Array.isArray(series) || series.length === 0) return null;
 
   const maxTotal = Math.max(
@@ -12,6 +14,18 @@ function DailySalesChart({ series }) {
   const barWidth = 28;
   const gap = 16;
   const svgWidth = series.length * (barWidth + gap) + 20;
+  const activePoint =
+    activeIdx !== null && series[activeIdx] ? series[activeIdx] : null;
+  const activeX =
+    activeIdx !== null ? 14 + activeIdx * (barWidth + gap) : 0;
+  const tooltipLeftPct =
+    activeIdx !== null ? ((activeX + barWidth / 2) / svgWidth) * 100 : 50;
+  const tooltipTransform =
+    activeIdx !== null && activeIdx <= 1
+      ? "translateX(-15%)"
+      : activeIdx !== null && activeIdx >= series.length - 2
+      ? "translateX(-85%)"
+      : "translateX(-50%)";
 
   return (
     <div className="rounded-2xl border border-slate-200 bg-white p-4 space-y-2">
@@ -31,80 +45,155 @@ function DailySalesChart({ series }) {
         </div>
       </div>
 
-      <div className="overflow-x-auto">
-        <svg
-          viewBox={`0 0 ${svgWidth} ${chartHeight + 40}`}
-          className="w-full min-w-[300px] h-48"
-          role="img"
-          aria-label="Daily sales bar chart"
-        >
-          {series.map((point, idx) => {
-            const x = 14 + idx * (barWidth + gap);
-            const cashVal = Number(point.cash || 0);
-            const creditVal = Number(point.credit || 0);
-            const totalVal = Number(point.total || 0);
+      <div className="relative">
+        {activePoint && (
+          <div
+            role="tooltip"
+            className="pointer-events-none absolute bottom-full mb-1.5 z-20 min-w-[156px] rounded-xl bg-slate-900 px-3 py-2 text-xs text-white shadow-lg"
+            style={{
+              left: `${Math.min(92, Math.max(8, tooltipLeftPct))}%`,
+              transform: tooltipTransform,
+            }}
+          >
+            <div className="font-bold text-slate-100 border-b border-slate-700 pb-1 mb-1 flex items-center justify-between gap-2">
+              <span>{activePoint.label}</span>
+              <span className="text-[11px] font-medium text-slate-300">
+                {activePoint.bills}{" "}
+                {activePoint.bills === 1 ? "bill" : "bills"}
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-3">
+              <span className="inline-flex items-center gap-1 text-emerald-300">
+                <span className="h-2 w-2 rounded-full bg-emerald-400" />
+                Cash
+              </span>
+              <span className="font-semibold">
+                {formatRupees(activePoint.cash)}
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-3">
+              <span className="inline-flex items-center gap-1 text-amber-300">
+                <span className="h-2 w-2 rounded-full bg-amber-400" />
+                Udhaar
+              </span>
+              <span className="font-semibold">
+                {formatRupees(activePoint.credit)}
+              </span>
+            </div>
+            <div className="mt-1 pt-1 border-t border-slate-700 flex items-center justify-between gap-3 font-bold text-white">
+              <span>Total</span>
+              <span>{formatRupees(activePoint.total)}</span>
+            </div>
+          </div>
+        )}
 
-            const cashH = Math.round((cashVal / maxTotal) * chartHeight);
-            const creditH = Math.round((creditVal / maxTotal) * chartHeight);
-            const cashY = chartHeight + 14 - cashH;
-            const creditY = cashY - creditH;
+        <div className="overflow-x-auto">
+          <svg
+            viewBox={`0 0 ${svgWidth} ${chartHeight + 40}`}
+            className="w-full min-w-[300px] h-48"
+            role="img"
+            aria-label="Daily sales bar chart"
+            onMouseLeave={() => setActiveIdx(null)}
+          >
+            {series.map((point, idx) => {
+              const x = 14 + idx * (barWidth + gap);
+              const cashVal = Number(point.cash || 0);
+              const creditVal = Number(point.credit || 0);
+              const totalVal = Number(point.total || 0);
 
-            return (
-              <g key={point.date}>
-                <rect
-                  x={x}
-                  y={14}
-                  width={barWidth}
-                  height={chartHeight}
-                  rx={6}
-                  fill="#f1f5f9"
-                />
-                {cashH > 0 && (
+              const cashH = Math.round((cashVal / maxTotal) * chartHeight);
+              const creditH = Math.round((creditVal / maxTotal) * chartHeight);
+              const cashY = chartHeight + 14 - cashH;
+              const creditY = cashY - creditH;
+              const isActive = activeIdx === idx;
+
+              return (
+                <g
+                  key={point.date}
+                  tabIndex={0}
+                  role="button"
+                  aria-label={`${point.label}: Total ${formatRupees(
+                    totalVal
+                  )}, Cash ${formatRupees(cashVal)}, Udhaar ${formatRupees(
+                    creditVal
+                  )}, ${point.bills || 0} bills`}
+                  className="cursor-pointer focus:outline-none"
+                  onMouseEnter={() => setActiveIdx(idx)}
+                  onMouseLeave={() =>
+                    setActiveIdx((prev) => (prev === idx ? null : prev))
+                  }
+                  onFocus={() => setActiveIdx(idx)}
+                  onBlur={() =>
+                    setActiveIdx((prev) => (prev === idx ? null : prev))
+                  }
+                  onClick={() =>
+                    setActiveIdx((prev) => (prev === idx ? null : idx))
+                  }
+                >
+                  <title>
+                    {`${point.label} (${point.bills || 0} ${
+                      point.bills === 1 ? "bill" : "bills"
+                    }): Total ${formatRupees(totalVal)} | Cash ${formatRupees(
+                      cashVal
+                    )} | Udhaar ${formatRupees(creditVal)}`}
+                  </title>
                   <rect
                     x={x}
-                    y={cashY}
+                    y={14}
                     width={barWidth}
-                    height={cashH}
-                    rx={creditH > 0 ? 0 : 4}
-                    fill="#10b981"
+                    height={chartHeight}
+                    rx={6}
+                    fill={isActive ? "#e2e8f0" : "#f1f5f9"}
+                    stroke={isActive ? "#6366f1" : "none"}
+                    strokeWidth={isActive ? 1.5 : 0}
                   />
-                )}
-                {creditH > 0 && (
-                  <rect
-                    x={x}
-                    y={creditY}
-                    width={barWidth}
-                    height={creditH}
-                    rx={4}
-                    fill="#f59e0b"
-                  />
-                )}
-                {totalVal > 0 && (
+                  {cashH > 0 && (
+                    <rect
+                      x={x}
+                      y={cashY}
+                      width={barWidth}
+                      height={cashH}
+                      rx={creditH > 0 ? 0 : 4}
+                      fill="#10b981"
+                    />
+                  )}
+                  {creditH > 0 && (
+                    <rect
+                      x={x}
+                      y={creditY}
+                      width={barWidth}
+                      height={creditH}
+                      rx={4}
+                      fill="#f59e0b"
+                    />
+                  )}
+                  {totalVal > 0 && (
+                    <text
+                      x={x + barWidth / 2}
+                      y={Math.max(10, creditY - 4)}
+                      textAnchor="middle"
+                      fontSize="9"
+                      fontWeight="700"
+                      fill="#334155"
+                    >
+                      ₹{totalVal}
+                    </text>
+                  )}
                   <text
                     x={x + barWidth / 2}
-                    y={Math.max(10, creditY - 4)}
+                    y={chartHeight + 30}
                     textAnchor="middle"
-                    fontSize="9"
-                    fontWeight="700"
-                    fill="#334155"
+                    fontSize="10"
+                    fontWeight="600"
+                    fill={isActive ? "#0f172a" : "#64748b"}
                   >
-                    ₹{totalVal}
+                    {point.label}
                   </text>
-                )}
-                <text
-                  x={x + barWidth / 2}
-                  y={chartHeight + 30}
-                  textAnchor="middle"
-                  fontSize="10"
-                  fontWeight="600"
-                  fill="#64748b"
-                >
-                  {point.label}
-                </text>
-              </g>
-            );
-          })}
-        </svg>
+                </g>
+              );
+            })}
+          </svg>
+        </div>
       </div>
     </div>
   );

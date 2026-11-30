@@ -132,12 +132,15 @@ class CustomerCreate(BaseModel):
 
 
 class CustomerOut(BaseModel):
-    """Serialized customer with computed balance."""
+    """Serialized customer with computed balance and sales totals."""
 
     id: int
     name: str
     phone: Optional[str] = None
     balance: int | float
+    total_sales: int | float = 0
+    cash_sales: int | float = 0
+    bill_count: int = 0
 
 
 class LedgerCustomerRef(BaseModel):
@@ -157,6 +160,9 @@ class LedgerEntryOut(BaseModel):
     credit_added: int | float
     payment_received: int | float
     running_balance: int | float
+    total: int | float = 0
+    cash_paid: int | float = 0
+    payment_type: Optional[str] = None
 
 
 class LedgerOut(BaseModel):
@@ -164,6 +170,8 @@ class LedgerOut(BaseModel):
 
     customer: LedgerCustomerRef
     balance: int | float
+    total_sales: int | float = 0
+    cash_sales: int | float = 0
     entries: list[LedgerEntryOut]
 
 

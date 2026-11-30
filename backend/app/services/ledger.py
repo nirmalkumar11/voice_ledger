@@ -64,6 +64,31 @@ def get_all_customer_balances_paise(db: Session) -> dict[int, int]:
     return balances
 
 
+def get_all_customer_sales_stats(db: Session) -> dict[int, dict[str, int]]:
+    """Compute closed non-voided sales totals (paise) and bill counts per customer."""
+    txs = (
+        db.query(Transaction)
+        .filter(
+            Transaction.customer_id.is_not(None),
+            Transaction.voided.is_(False),
+            Transaction.status == "closed",
+        )
+        .all()
+    )
+    stats: dict[int, dict[str, int]] = defaultdict(
+        lambda: {"total_sales_paise": 0, "cash_sales_paise": 0, "bill_count": 0}
+    )
+    for tx in txs:
+        if tx.customer_id is None:
+            continue
+        if tx.type in {"bill", "credit"}:
+            stats[tx.customer_id]["total_sales_paise"] += tx.total_paise
+        if tx.type == "bill":
+            stats[tx.customer_id]["cash_sales_paise"] += tx.cash_paise
+            stats[tx.customer_id]["bill_count"] += 1
+    return stats
+
+
 def _describe_transaction(tx: Transaction) -> str:
     """Build a human-readable description for a ledger row."""
     if tx.type == "bill":
@@ -103,10 +128,26 @@ def get_customer_ledger(db: Session, customer_id: int) -> LedgerOut | None:
     )
 
     running_paise = 0
+    total_sales_paise = 0
+    cash_sales_paise = 0
     entries: list[LedgerEntryOut] = []
     for tx in txs:
         credit_added_paise = tx.credit_paise
         payment_received_paise = tx.cash_paise if tx.type == "payment" else 0
+        cash_paid_paise = tx.cash_paise if tx.type == "bill" else 0
+        entry_total_paise = tx.total_paise if tx.type in {"bill", "credit"} else tx.cash_paise
+        if tx.type in {"bill", "credit"}:
+            total_sales_paise += tx.total_paise
+        if tx.type == "bill":
+            cash_sales_paise += tx.cash_paise
+
+        if tx.type == "payment":
+            p_type = "payment"
+        elif tx.credit_paise > 0 or tx.note == "credit":
+            p_type = "credit"
+        else:
+            p_type = "cash"
+
         running_paise += credit_added_paise - payment_received_paise
         entries.append(
             LedgerEntryOut(
@@ -117,12 +158,17 @@ def get_customer_ledger(db: Session, customer_id: int) -> LedgerOut | None:
                 credit_added=paise_to_rupees(credit_added_paise),
                 payment_received=paise_to_rupees(payment_received_paise),
                 running_balance=paise_to_rupees(running_paise),
+                total=paise_to_rupees(entry_total_paise),
+                cash_paid=paise_to_rupees(cash_paid_paise),
+                payment_type=p_type,
             )
         )
 
     return LedgerOut(
         customer=LedgerCustomerRef(id=customer.id, name=customer.name),
         balance=paise_to_rupees(running_paise),
+        total_sales=paise_to_rupees(total_sales_paise),
+        cash_sales=paise_to_rupees(cash_sales_paise),
         entries=entries,
     )
 

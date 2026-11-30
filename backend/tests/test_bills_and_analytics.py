@@ -348,3 +348,36 @@ def test_open_bill_customer_persists_when_next_turn_uses_pronouns(client: TestCl
     names = {c["name"].lower() for c in client.get("/api/customers").json()}
     assert "he" not in names
     assert "the shop" not in names
+
+
+def test_ledger_and_customers_reflect_cash_and_credit_sales(client: TestClient) -> None:
+    # Cash sale for Ramesh Sharma (id=1): 2 kg Chawal = 120
+    b1 = client.post("/api/bills/open", json={"customer_id": 1, "payment_type": "cash"}).json()
+    client.post(f"/api/bills/{b1['id']}/speak", json={"transcript": "2 kilo chawal"})
+    client.post(f"/api/bills/{b1['id']}/close")
+
+    # Credit sale for Ramesh Sharma (id=1): 1 litre Tel = 150
+    b2 = client.post("/api/bills/open", json={"customer_id": 1, "payment_type": "credit"}).json()
+    client.post(f"/api/bills/{b2['id']}/speak", json={"transcript": "1 litre tel"})
+    client.post(f"/api/bills/{b2['id']}/close")
+
+    custs = client.get("/api/customers").json()
+    ramesh = [c for c in custs if c["id"] == 1][0]
+    assert ramesh["balance"] == 150
+    assert ramesh["total_sales"] == 270
+    assert ramesh["cash_sales"] == 120
+    assert ramesh["bill_count"] == 2
+
+    led = client.get("/api/ledger/1").json()
+    assert led["balance"] == 150
+    assert led["total_sales"] == 270
+    assert led["cash_sales"] == 120
+    assert len(led["entries"]) == 2
+    assert led["entries"][0]["cash_paid"] == 120
+    assert led["entries"][0]["credit_added"] == 0
+    assert led["entries"][0]["total"] == 120
+    assert led["entries"][0]["payment_type"] == "cash"
+    assert led["entries"][1]["cash_paid"] == 0
+    assert led["entries"][1]["credit_added"] == 150
+    assert led["entries"][1]["total"] == 150
+    assert led["entries"][1]["payment_type"] == "credit"

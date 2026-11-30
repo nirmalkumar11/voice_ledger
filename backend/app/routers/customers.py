@@ -17,15 +17,23 @@ router = APIRouter(prefix="/api", tags=["customers"])
 
 @router.get("/customers", response_model=list[CustomerOut])
 def list_customers(db: Session = Depends(get_db)) -> list[CustomerOut]:
-    """List all customers along with their current balances."""
+    """List all customers along with their current balances and sales totals."""
     customers = db.query(Customer).order_by(Customer.id.asc()).all()
     balances = ledger.get_all_customer_balances_paise(db)
+    sales_stats = ledger.get_all_customer_sales_stats(db)
     return [
         CustomerOut(
             id=cust.id,
             name=cust.name,
             phone=cust.phone,
             balance=billing.paise_to_rupees(balances.get(cust.id, 0)),
+            total_sales=billing.paise_to_rupees(
+                sales_stats.get(cust.id, {}).get("total_sales_paise", 0)
+            ),
+            cash_sales=billing.paise_to_rupees(
+                sales_stats.get(cust.id, {}).get("cash_sales_paise", 0)
+            ),
+            bill_count=sales_stats.get(cust.id, {}).get("bill_count", 0),
         )
         for cust in customers
     ]

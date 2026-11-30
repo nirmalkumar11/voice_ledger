@@ -1,7 +1,7 @@
 import React from "react";
 import { formatDateIST, formatQty, formatRupees } from "../utils/format";
 
-function formatCustomerBalance(balance) {
+function formatCustomerBalance(balance, totalSales = 0) {
   const num = Number(balance || 0);
   if (num > 0) {
     return {
@@ -13,6 +13,12 @@ function formatCustomerBalance(balance) {
     return {
       text: `${formatRupees(Math.abs(num))} advance`,
       cls: "text-emerald-700 font-bold",
+    };
+  }
+  if (Number(totalSales || 0) > 0) {
+    return {
+      text: "₹0 baaki (Paid)",
+      cls: "text-emerald-700 font-semibold",
     };
   }
   return {
@@ -42,7 +48,7 @@ export default function LedgerTab({
   if (ledger) {
     const entries = Array.isArray(ledger.entries) ? ledger.entries : [];
     const products = Array.isArray(customerProducts) ? customerProducts : [];
-    const balInfo = formatCustomerBalance(ledger.balance);
+    const balInfo = formatCustomerBalance(ledger.balance, ledger.total_sales);
 
     return (
       <section aria-label="Customer ledger" className="space-y-3">
@@ -56,14 +62,17 @@ export default function LedgerTab({
           </button>
           <button
             type="button"
-            onClick={() => onSelectCustomer(ledger.customer.id)}
+            onClick={() => {
+              onRefresh?.();
+              onSelectCustomer(ledger.customer.id);
+            }}
             className="min-h-[48px] px-4 rounded-xl border border-slate-300 bg-white text-sm font-semibold text-slate-800 hover:bg-slate-50"
           >
             Refresh
           </button>
         </div>
 
-        <div className="rounded-2xl border border-slate-200 bg-white p-4 flex items-center justify-between gap-2 flex-wrap">
+        <div className="rounded-2xl border border-slate-200 bg-white p-4 flex items-center justify-between gap-3 flex-wrap">
           <div>
             <div className="text-xs font-semibold uppercase tracking-wide text-slate-500">
               Customer
@@ -71,9 +80,23 @@ export default function LedgerTab({
             <h2 className="text-lg font-bold text-slate-900">
               {ledger.customer?.name}
             </h2>
+            {Number(ledger.total_sales || 0) > 0 && (
+              <div className="mt-0.5 text-xs font-semibold text-slate-600">
+                Total Sales:{" "}
+                <span className="text-indigo-700 font-bold">
+                  {formatRupees(ledger.total_sales)}
+                </span>
+                {Number(ledger.cash_sales || 0) > 0 && (
+                  <span className="text-slate-500">
+                    {" "}
+                    (Cash: {formatRupees(ledger.cash_sales)})
+                  </span>
+                )}
+              </div>
+            )}
           </div>
           <div className="text-right">
-            <div className="text-xs text-slate-500">Balance</div>
+            <div className="text-xs text-slate-500">Udhaar Balance</div>
             <div className={`text-xl ${balInfo.cls}`}>{balInfo.text}</div>
           </div>
         </div>
@@ -115,6 +138,7 @@ export default function LedgerTab({
                 <tr className="border-b border-slate-200 bg-slate-50 text-left text-xs font-semibold uppercase text-slate-600">
                   <th className="py-2.5 px-3">Date</th>
                   <th className="py-2.5 px-2">Details</th>
+                  <th className="py-2.5 px-2 text-right">Cash</th>
                   <th className="py-2.5 px-2 text-right">Udhaar</th>
                   <th className="py-2.5 px-2 text-right">Jama</th>
                   <th className="py-2.5 px-3 text-right">Balance</th>
@@ -128,6 +152,11 @@ export default function LedgerTab({
                     </td>
                     <td className="py-2.5 px-2 text-slate-900 font-medium">
                       {entry.description}
+                    </td>
+                    <td className="py-2.5 px-2 text-right font-semibold text-emerald-700 whitespace-nowrap">
+                      {Number(entry.cash_paid) > 0
+                        ? formatRupees(entry.cash_paid)
+                        : "—"}
                     </td>
                     <td className="py-2.5 px-2 text-right font-semibold text-amber-800 whitespace-nowrap">
                       {Number(entry.credit_added) > 0
@@ -177,7 +206,9 @@ export default function LedgerTab({
       ) : (
         <div className="space-y-2">
           {customers.map((cust) => {
-            const bal = formatCustomerBalance(cust.balance);
+            const bal = formatCustomerBalance(cust.balance, cust.total_sales);
+            const hasSales =
+              Number(cust.total_sales || 0) > 0 || Number(cust.bill_count || 0) > 0;
             return (
               <button
                 key={cust.id}
@@ -192,9 +223,26 @@ export default function LedgerTab({
                   {cust.phone && (
                     <div className="text-xs text-slate-500">{cust.phone}</div>
                   )}
+                  {hasSales && (
+                    <div className="text-xs font-medium text-indigo-700 mt-0.5">
+                      Sales: {formatRupees(cust.total_sales)}
+                      {Number(cust.bill_count || 0) > 0
+                        ? ` • ${cust.bill_count} ${
+                            cust.bill_count === 1 ? "bill" : "bills"
+                          }`
+                        : ""}
+                    </div>
+                  )}
                 </div>
-                <div className={`text-sm whitespace-nowrap ${bal.cls}`}>
-                  {bal.text}
+                <div className="text-right whitespace-nowrap">
+                  {hasSales && (
+                    <div className="text-sm font-extrabold text-slate-900">
+                      {formatRupees(cust.total_sales)}
+                    </div>
+                  )}
+                  <div className={`text-xs whitespace-nowrap ${bal.cls}`}>
+                    {bal.text}
+                  </div>
                 </div>
               </button>
             );

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useReducer } from "react";
+import React, { useCallback, useEffect, useReducer, useRef } from "react";
 import * as api from "./api";
 import { ACTIONS, initialState, reducer } from "./state";
 import useVoiceFlow from "./hooks/useVoiceFlow";
@@ -194,9 +194,15 @@ export default function App() {
     return () => clearInterval(interval);
   }, [checkHealth, refreshCatalog]);
 
+  const ledgerCustomerIdRef = useRef(null);
+  ledgerCustomerIdRef.current = state.ledger?.customer?.id || null;
+
   useEffect(() => {
     if (state.tab === "ledger") {
       refreshCustomers();
+      if (ledgerCustomerIdRef.current) {
+        openCustomerLedger(ledgerCustomerIdRef.current);
+      }
     } else if (state.tab === "summary") {
       refreshSummary();
     } else if (state.tab === "bills") {
@@ -210,6 +216,7 @@ export default function App() {
     }
   }, [
     state.tab,
+    openCustomerLedger,
     refreshAnalytics,
     refreshBills,
     refreshCatalog,
