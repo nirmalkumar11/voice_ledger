@@ -487,3 +487,4 @@ The work is complete when all of these hold:
 - [ ] `docker compose up --build` works from a fresh clone with no `.env`, and the clean-machine checklist (section 9.3) passes.
 - [ ] `python scripts/smoke_test.py` prints `ALL CHECKS PASSED`.
 - [ ] The 360 px wide layout has no horizontal scrolling.
+- [ ] All UI is in English
