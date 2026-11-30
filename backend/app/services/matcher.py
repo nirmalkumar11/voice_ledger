@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from typing import Iterable, Sequence
 from rapidfuzz import fuzz
@@ -113,7 +114,11 @@ def match_customer(
 
 
 def score_item(query: str, item: CatalogItem) -> float:
-    """Score a query against a catalog item's name and aliases using WRatio."""
+    """Score a query against a catalog item's name and aliases using token_sort_ratio.
+
+    Using token_sort_ratio avoids WRatio's substring partial_ratio false positives
+    (e.g. 'dairy milk' matching 'milk' or 'matar' matching 'tamatar').
+    """
     q = query.strip().lower()
     if not q:
         return 0.0
@@ -121,7 +126,7 @@ def score_item(query: str, item: CatalogItem) -> float:
     for term in _item_terms(item):
         if q == term:
             return 100.0
-        score = float(fuzz.WRatio(q, term))
+        score = float(fuzz.token_sort_ratio(q, term))
         if score > best:
             best = score
     return best
@@ -137,11 +142,15 @@ def match_item(
     if not q:
         return ItemMatchResult(item=None, score=0.0)
 
+    # Require >= 85 for fuzzy matching so short unrelated words (e.g. matar/tamatar, candle/anda)
+    # do not falsely match existing catalog items. Exact names/aliases still score 100.
+    effective_threshold = max(threshold, 85)
+
     best_item: CatalogItem | None = None
     best_score = 0.0
     for item in catalog:
         sc = score_item(q, item)
-        if sc >= threshold and sc > best_score:
+        if sc >= effective_threshold and sc > best_score:
             best_score = sc
             best_item = item
 
@@ -150,13 +159,24 @@ def match_item(
 
 def match_customer_options(answer: str, options: list[str], threshold: int = 80) -> str | None:
     """Resolve a clarification answer against candidate customer names."""
-    q = answer.strip().lower()
+    q = re.sub(r"[.,?!।|;:\"'()\[\]{}]+", " ", answer.strip().lower())
+    q = re.sub(r"\s+", " ", q).strip()
     if not q:
         return None
 
-    first_words = {"1", "pehla", "pehle", "pahla", "first", "पहला", "पहले", "१"}
-    second_words = {"2", "doosra", "dusra", "second", "दूसरा", "२"}
-    third_words = {"3", "teesra", "tisra", "third", "तीसरा", "३"}
+    # First check high-confidence direct option match
+    scores = sorted(
+        [(opt, float(fuzz.token_set_ratio(q, opt.lower()))) for opt in options],
+        key=lambda x: x[1],
+        reverse=True,
+    )
+    if scores and scores[0][1] >= threshold:
+        if len(scores) == 1 or (scores[0][1] - scores[1][1]) >= 5.0:
+            return scores[0][0]
+
+    first_words = {"1", "1st", "pehla", "pehle", "pahla", "first", "one", "ek", "पहला", "पहले", "एक", "१"}
+    second_words = {"2", "2nd", "doosra", "dusra", "second", "two", "do", "दूसरा", "दो", "२"}
+    third_words = {"3", "3rd", "teesra", "tisra", "third", "three", "teen", "तीसरा", "तीन", "३"}
 
     tokens = set(q.split())
     if tokens & first_words and len(options) >= 1:
@@ -166,22 +186,11 @@ def match_customer_options(answer: str, options: list[str], threshold: int = 80)
     if tokens & third_words and len(options) >= 3:
         return options[2]
 
-    best_opt: str | None = None
-    best_score = 0.0
-    for opt in options:
-        sc = float(fuzz.token_set_ratio(q, opt.lower()))
-        if sc > best_score:
-            best_score = sc
-            best_opt = opt
+    best_opt = scores[0][0] if scores else None
+    best_score = scores[0][1] if scores else 0.0
 
     # Also allow lower threshold if one option is clearly closer (e.g. just surname "sharma")
     if best_opt and best_score >= max(60, threshold - 20):
-        # Verify it's not tied
-        scores = sorted(
-            [(opt, float(fuzz.token_set_ratio(q, opt.lower()))) for opt in options],
-            key=lambda x: x[1],
-            reverse=True,
-        )
         if len(scores) == 1 or (scores[0][1] - scores[1][1]) >= 5.0:
             return scores[0][0]
         if best_score >= threshold:

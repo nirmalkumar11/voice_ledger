@@ -7,6 +7,9 @@ import re
 DEVANAGARI_DIGITS = str.maketrans("०१२३४५६७८९", "0123456789")
 
 _UNITS_MAP: dict[str, float] = {
+    "zero": 0,
+    "shunya": 0,
+    "शून्य": 0,
     "ek": 1,
     "एक": 1,
     "one": 1,
@@ -45,25 +48,34 @@ _UNITS_MAP: dict[str, float] = {
     "das": 10,
     "दस": 10,
     "ten": 10,
-    # Common 11-19 in Roman/Devanagari
+    # Common 11-19 in Roman/Devanagari/English
     "gyarah": 11,
     "ग्यारह": 11,
+    "eleven": 11,
     "barah": 12,
     "बारह": 12,
+    "twelve": 12,
     "terah": 13,
     "तेरह": 13,
+    "thirteen": 13,
     "chaudah": 14,
     "चौदह": 14,
+    "fourteen": 14,
     "pandrah": 15,
     "पंद्रह": 15,
+    "fifteen": 15,
     "solah": 16,
     "सोलह": 16,
+    "sixteen": 16,
     "satrah": 17,
     "सत्रह": 17,
+    "seventeen": 17,
     "atharah": 18,
     "अठारह": 18,
+    "eighteen": 18,
     "unnis": 19,
     "उन्नीस": 19,
+    "nineteen": 19,
     # Tens
     "bees": 20,
     "बीस": 20,
@@ -297,15 +309,47 @@ def extract_number_spans(tokens: list[str]) -> list[tuple[int, int, float | int]
     return spans
 
 
+def _tokenize_for_number(text: str) -> list[str]:
+    """Normalize digits and strip punctuation (preserving decimal dots and thousand commas)."""
+    cleaned = normalize_digits(text).replace("₹", " ")
+    # Turn non-decimal dots (e.g. '50.', 'Rs.50', 'Fifty.') into spaces
+    cleaned = re.sub(r"(?<!\d)\.|\.(?!\d)", " ", cleaned)
+    cleaned = re.sub(r"(?<!\d),(?!\d)|,(?!\d{3})", " ", cleaned)
+    cleaned = re.sub(r"[/\-?!।|;:\"'()\[\]{}]+", " ", cleaned)
+    return [t for t in cleaned.split() if t]
+
+
 def parse_number(text: str) -> float | int | None:
     """Extract the first valid number expression from a short text snippet."""
-    cleaned = normalize_digits(text).replace("₹", " ")
-    # Remove punctuation except decimal dots and commas inside digits
-    cleaned = re.sub(r"[?!।]", " ", cleaned)
-    cleaned = re.sub(r"(?<!\d),(?!\d)|,(?!\d{3})", " ", cleaned)
-    tokens = [t for t in cleaned.split() if t]
+    tokens = _tokenize_for_number(text)
     for i in range(len(tokens)):
         val, consumed = parse_number_tokens(tokens, i)
         if val is not None and consumed > 0:
             return val
     return None
+
+
+def parse_price(text: str) -> float | int | None:
+    """Extract spoken price from a clarification answer (e.g. '50.', 'Rs. 50', '1 kg 50 rupees')."""
+    from app.services import units as units_mod
+
+    tokens = _tokenize_for_number(text)
+    spans = extract_number_spans(tokens)
+    if not spans:
+        return None
+    if len(spans) == 1:
+        return spans[0][2]
+
+    currency_words = {"rupaye", "rupees", "rupee", "rs", "रुपये", "रुपए", "रुपया", "ka", "का"}
+    for start, end, val in spans:
+        prev_tok = tokens[start - 1].lower() if start > 0 else ""
+        next_tok = tokens[end].lower() if end < len(tokens) else ""
+        if prev_tok in currency_words or next_tok in currency_words:
+            return val
+
+    for start, end, val in spans:
+        next_tok = tokens[end].lower() if end < len(tokens) else ""
+        if not units_mod.is_unit_token(next_tok):
+            return val
+
+    return spans[-1][2]

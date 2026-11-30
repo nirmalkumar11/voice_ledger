@@ -157,7 +157,7 @@ function pickBestAlternative(candidates, { hasPending, customerNames }) {
  * Supports both classic single-utterance preview/confirm flow and
  * continuous "New Bill" open-bill accumulation sessions.
  */
-export default function useVoiceFlow(state, dispatch, { onConfirmed } = {}) {
+export default function useVoiceFlow(state, dispatch, { onConfirmed, onCustomersRefresh, onCatalogRefresh } = {}) {
   // Primary: AWS Transcribe (MediaRecorder → S3 → Transcribe → text)
   const customSTT = useCustomSTT();
   // Fallback: browser Web Speech API (used only if MediaRecorder not supported)
@@ -262,15 +262,42 @@ export default function useVoiceFlow(state, dispatch, { onConfirmed } = {}) {
             dispatch({ type: ACTIONS.SET_LAST_SPEAK, payload: res.speak_text });
           }
 
+          const syncCustomerFromBill = (bill) => {
+            if (!bill?.customer_id) return;
+            const known = (stateRef.current.customers || []).some(
+              (c) => String(c.id) === String(bill.customer_id)
+            );
+            if (!known) {
+              dispatch({
+                type: ACTIONS.SET_CUSTOMERS,
+                payload: [
+                  ...(stateRef.current.customers || []),
+                  {
+                    id: bill.customer_id,
+                    name: bill.customer_name || `Customer #${bill.customer_id}`,
+                    phone: null,
+                    balance: 0,
+                  },
+                ],
+              });
+              onCustomersRefresh?.();
+            }
+          };
+
           if (res.status === "ok") {
+            syncCustomerFromBill(res.bill);
             dispatch({ type: ACTIONS.SET_ACTIVE_BILL, payload: res.bill });
             dispatch({
               type: ACTIONS.SET_ACTIVE_BILL_PENDING,
               payload: { pendingId: null, clarification: null },
             });
+            if (Array.isArray(res.added) && res.added.length > 0) {
+              onCatalogRefresh?.();
+            }
             shouldAutoListen = true;
           } else if (res.status === "needs_clarification") {
             if (res.bill) {
+              syncCustomerFromBill(res.bill);
               dispatch({ type: ACTIONS.SET_ACTIVE_BILL, payload: res.bill });
             }
             dispatch({
@@ -296,10 +323,13 @@ export default function useVoiceFlow(state, dispatch, { onConfirmed } = {}) {
             });
             onConfirmed?.();
           } else if (res.status === "error") {
-            dispatch({
-              type: ACTIONS.SET_ACTIVE_BILL_PENDING,
-              payload: { pendingId: null, clarification: null },
-            });
+            // Keep pending clarification alive on unclear_answer so user's next reply still answers it
+            if (res.code !== "unclear_answer") {
+              dispatch({
+                type: ACTIONS.SET_ACTIVE_BILL_PENDING,
+                payload: { pendingId: null, clarification: null },
+              });
+            }
             dispatch({
               type: ACTIONS.SET_BANNER,
               payload: {
@@ -370,7 +400,11 @@ export default function useVoiceFlow(state, dispatch, { onConfirmed } = {}) {
               payload: { intent: res.intent, data: res.answer },
             });
           } else if (res.status === "error") {
-            if (res.code === "unclear_answer") {
+            if (
+              res.code === "unclear_answer" ||
+              res.code === "customer_not_found" ||
+              res.code === "pending_expired"
+            ) {
               dispatch({ type: ACTIONS.CLEAR_PENDING });
             }
             dispatch({
@@ -406,7 +440,7 @@ export default function useVoiceFlow(state, dispatch, { onConfirmed } = {}) {
 
       await speakAndMaybeListen(speakText, shouldAutoListen);
     },
-    [clearAutoListenTimer, dispatch, onConfirmed, speakAndMaybeListen, synthesis]
+    [clearAutoListenTimer, dispatch, onCatalogRefresh, onConfirmed, onCustomersRefresh, speakAndMaybeListen, synthesis]
   );
 
   const startListening = useCallback(
@@ -441,7 +475,11 @@ export default function useVoiceFlow(state, dispatch, { onConfirmed } = {}) {
                 customerNames,
               })
             : alternatives;
-          handleTranscript(chosen, { fromVoice: true });
+          const trimmedChosen = (chosen || "").trim();
+          if (trimmedChosen) {
+            dispatch({ type: ACTIONS.SET_TYPED_TEXT, payload: trimmedChosen });
+          }
+          handleTranscript(trimmedChosen, { fromVoice: true });
         },
         onError: (err) => {
           dispatch({ type: ACTIONS.SET_INTERIM, payload: "" });

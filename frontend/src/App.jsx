@@ -179,6 +179,8 @@ export default function App() {
     speakSummaryText,
   } = useVoiceFlow(state, dispatch, {
     onConfirmed: handleConfirmedSideEffects,
+    onCustomersRefresh: refreshCustomers,
+    onCatalogRefresh: refreshCatalog,
   });
 
   useEffect(() => {
@@ -357,6 +359,10 @@ export default function App() {
               <AnswerCard answer={state.answer} />
 
               <TypedInput
+                value={state.typedText}
+                onChange={(val) =>
+                  dispatch({ type: ACTIONS.SET_TYPED_TEXT, payload: val })
+                }
                 disabled={state.inFlight}
                 onSend={(text) => handleTranscript(text, { fromVoice: false })}
               />
@@ -380,6 +386,7 @@ export default function App() {
                 dispatch({ type: ACTIONS.SET_EDITING_BILL, payload: bill })
               }
               onResumeBill={(bill) => {
+                dispatch({ type: ACTIONS.CLEAR_PENDING });
                 dispatch({ type: ACTIONS.SET_ACTIVE_BILL, payload: bill });
                 dispatch({ type: ACTIONS.SET_TAB, payload: "bill" });
               }}

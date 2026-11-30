@@ -85,6 +85,12 @@ export default function OpenBillCard({
             className="w-full min-h-[48px] rounded-xl border border-slate-300 bg-white px-3 text-sm font-medium text-slate-900"
           >
             <option value="">Walk-in (cash)</option>
+            {bill.customer_id &&
+              !customers.some((c) => String(c.id) === String(bill.customer_id)) && (
+                <option value={String(bill.customer_id)}>
+                  {bill.customer_name || `Customer #${bill.customer_id}`}
+                </option>
+              )}
             {customers.map((c) => (
               <option key={c.id} value={String(c.id)}>
                 {c.name}

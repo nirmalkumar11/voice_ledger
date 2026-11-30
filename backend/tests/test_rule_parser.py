@@ -201,3 +201,44 @@ def test_corrections(seed_data: tuple[list[CatalogItem], list[Customer]]) -> Non
     assert c4.intent == "correct_last"
     assert c4.items[0].qty == 3.0
     assert c4.items[0].unit == "kg"
+
+
+def test_unknown_products_and_filler_words(seed_data: tuple[list[CatalogItem], list[Customer]]) -> None:
+    catalog, customers = seed_data
+
+    # Unknown products that previously false-matched catalog items
+    dm = parse_transcript("2 dairy milk", catalog, customers)
+    assert dm.intent == "create_bill"
+    assert [(i.name, i.qty, i.unit) for i in dm.items] == [("Dairy Milk", 2.0, "piece")]
+
+    co = parse_transcript("1 bottle coconut oil", catalog, customers)
+    assert co.intent == "create_bill"
+    assert [(i.name, i.qty, i.unit) for i in co.items] == [("Coconut Oil", 1.0, "piece")]
+
+    matar = parse_transcript("2 kg matar", catalog, customers)
+    assert matar.intent == "create_bill"
+    assert [(i.name, i.qty, i.unit) for i in matar.items] == [("Matar", 2.0, "kg")]
+
+    candle = parse_transcript("1 candle", catalog, customers)
+    assert candle.intent == "create_bill"
+    assert [(i.name, i.qty, i.unit) for i in candle.items] == [("Candle", 1.0, "piece")]
+
+    # English filler 'of' stripped cleanly; incomplete 'Add 2 packets of.' does not create 'Of'
+    of_paneer = parse_transcript("2 kg of paneer", catalog, customers)
+    assert [(i.name, i.qty, i.unit) for i in of_paneer.items] == [("Paneer", 2.0, "kg")]
+    assert parse_transcript("Add 2 packets of.", catalog, customers).intent == "unknown"
+
+    # Mixed known + unknown items in one utterance
+    mixed = parse_transcript("1 litre doodh aur 2 kg paneer", catalog, customers)
+    assert mixed.intent == "create_bill"
+    assert [(i.name, i.qty, i.unit) for i in mixed.items] == [
+        ("Doodh", 1.0, "l"),
+        ("Paneer", 2.0, "kg"),
+    ]
+
+    # Bare unknown item on credit is create_bill (not flat add_credit of ₹2)
+    cred_samosa = parse_transcript("Ramesh Sharma ko 2 samosa udhaar", catalog, customers)
+    assert cred_samosa.intent == "create_bill"
+    assert cred_samosa.customer == "Ramesh Sharma"
+    assert cred_samosa.payment_type == "credit"
+    assert [(i.name, i.qty, i.unit) for i in cred_samosa.items] == [("Samosa", 2.0, "piece")]

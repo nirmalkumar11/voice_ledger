@@ -20,7 +20,11 @@ SYSTEM_PROMPT = (
     "Use intent 'create_bill' (with payment_type 'credit' if udhaar/credit/khate) whenever items are listed; "
     "use 'add_credit' ONLY for flat rupee credit with no items. "
     "Never calculate prices or totals. Prefer names from the provided catalog and customer lists "
-    "when they uniquely match; if a spoken customer name is ambiguous across multiple customers "
+    "when they uniquely match; if a spoken product is NOT in catalog_items (e.g. 'Paneer', 'Dairy Milk', "
+    "'Samosa', 'Matar', 'Candle'), keep its spoken name as-is so the system can ask for its price — "
+    "NEVER substitute a different catalog item. Set 'customer' ONLY when a real person/customer name is "
+    "explicitly spoken; NEVER set 'customer' to pronouns or generic nouns like 'He', 'She', 'They', 'It', "
+    "'The shop', 'Customer', 'Woh', 'Yeh' (use null instead). If a spoken customer name is ambiguous across multiple customers "
     "(e.g. 'Ramesh' matching both 'Ramesh Sharma' and 'Ramesh Kumar'), copy only the spoken word "
     "('Ramesh') instead of guessing one. Numbers must be JSON numbers. "
     "If the sentence is clearly not a shop command, use intent 'unknown'."
@@ -52,6 +56,9 @@ def _strip_code_fences(raw: str) -> str:
     return text.strip()
 
 
+_IGNORED_CUSTOMER_NAMES = {"he", "she", "it", "they", "we", "you", "the shop", "shop", "customer"}
+
+
 def _build_user_message(
     transcript: str,
     catalog: Sequence[CatalogItem],
@@ -60,7 +67,9 @@ def _build_user_message(
 ) -> str:
     """Build the user-facing message payload as a JSON string."""
     catalog_desc = [f"{item.name} ({item.unit})" for item in catalog]
-    customer_names = [cust.name for cust in customers]
+    customer_names = [
+        cust.name for cust in customers if cust.name.strip().lower() not in _IGNORED_CUSTOMER_NAMES
+    ]
     return json.dumps(
         {
             "transcript": transcript,

@@ -159,3 +159,192 @@ def test_edit_saved_bill_add_forgotten_product_and_sales_views(client: TestClien
     assert analytics["kpis"]["bill_count"] == 1
     assert len(analytics["daily_series"]) == 7
     assert len(analytics["top_products"]) == 2
+
+
+def test_open_bill_spoken_customer_select_or_create(client: TestClient) -> None:
+    opened = client.post("/api/bills/open", json={"payment_type": "cash"}).json()
+    bill_id = opened["id"]
+    assert opened["customer_id"] is None
+
+    # 1. Speak an existing customer name alone (with trailing STT period) -> selects existing customer
+    res_exist = client.post(
+        f"/api/bills/{bill_id}/speak",
+        json={"transcript": "Sunita."},
+    ).json()
+    assert res_exist["status"] == "ok"
+    assert res_exist["bill"]["customer_id"] == 3
+    assert res_exist["bill"]["customer_name"] == "Sunita Devi"
+
+    # 2. Speak a new customer name alone -> creates customer and selects it
+    res_new = client.post(
+        f"/api/bills/{bill_id}/speak",
+        json={"transcript": "Nirmal."},
+    ).json()
+    assert res_new["status"] == "ok"
+    assert res_new["bill"]["customer_name"] == "Nirmal"
+    new_cust_id = res_new["bill"]["customer_id"]
+    assert new_cust_id is not None
+
+    customers = client.get("/api/customers").json()
+    assert any(c["id"] == new_cust_id and c["name"] == "Nirmal" for c in customers)
+
+    # 3. Speaking the newly created name again selects the existing customer without duplicating
+    res_reselect = client.post(
+        f"/api/bills/{bill_id}/speak",
+        json={"transcript": "for Nirmal"},
+    ).json()
+    assert res_reselect["status"] == "ok"
+    assert res_reselect["bill"]["customer_id"] == new_cust_id
+    customers_after = client.get("/api/customers").json()
+    assert sum(1 for c in customers_after if c["name"] == "Nirmal") == 1
+
+    # 4. Items + English new customer phrasing creates & selects customer and adds items
+    res_combo = client.post(
+        f"/api/bills/{bill_id}/speak",
+        json={"transcript": "2 kg rice for Arjun."},
+    ).json()
+    assert res_combo["status"] == "ok"
+    assert res_combo["bill"]["customer_name"] == "Arjun"
+    assert res_combo["bill"]["total"] == 120
+
+    # 5. Ambiguous existing name triggers clarification and selects chosen customer
+    res_ambig = client.post(
+        f"/api/bills/{bill_id}/speak",
+        json={"transcript": "Ramesh"},
+    ).json()
+    assert res_ambig["status"] == "needs_clarification"
+    res_pick = client.post(
+        f"/api/bills/{bill_id}/speak",
+        json={"transcript": "Ramesh Kumar", "pending_id": res_ambig["pending_id"]},
+    ).json()
+    assert res_pick["status"] == "ok"
+    assert res_pick["bill"]["customer_id"] == 2
+    assert res_pick["bill"]["customer_name"] == "Ramesh Kumar"
+
+    # 6. Non-customer utterances (confirm word / numbers) must not create fake customers
+    res_non = client.post(
+        f"/api/bills/{bill_id}/speak",
+        json={"transcript": "haan"},
+    ).json()
+    assert res_non["status"] == "error"
+    assert res_non["code"] == "unknown_intent"
+
+
+def test_open_bill_unknown_items_and_clarification_answers(client: TestClient) -> None:
+    opened = client.post("/api/bills/open", json={"payment_type": "cash"}).json()
+    bill_id = opened["id"]
+
+    # 1. Unknown item '2 kg of paneer' -> asks price (not NameError, not 'Of Paneer')
+    c1 = client.post(
+        f"/api/bills/{bill_id}/speak",
+        json={"transcript": "2 kg of paneer"},
+    ).json()
+    assert c1["status"] == "needs_clarification"
+    assert "Paneer" in c1["question"]
+    pid = c1["pending_id"]
+
+    # 2. Unclear answer keeps pending alive so retry still works
+    bad = client.post(
+        f"/api/bills/{bill_id}/speak",
+        json={"transcript": "pata nahi", "pending_id": pid},
+    ).json()
+    assert bad["status"] == "error"
+    assert bad["code"] == "unclear_answer"
+
+    # 3. Voice STT answer with trailing dot ('50.') creates item & adds to bill (no NameError!)
+    ans = client.post(
+        f"/api/bills/{bill_id}/speak",
+        json={"transcript": "50.", "pending_id": pid},
+    ).json()
+    assert ans["status"] == "ok"
+    assert ans["bill"]["total"] == 100
+    assert ans["bill"]["items"][0]["item"] == "Paneer"
+
+    # 4. Multiple unknown items in one utterance ask price sequentially
+    c2 = client.post(
+        f"/api/bills/{bill_id}/speak",
+        json={"transcript": "2 samosa aur 1 bottle pepsi"},
+    ).json()
+    assert c2["status"] == "needs_clarification"
+    assert "Samosa" in c2["question"]
+    pid2 = c2["pending_id"]
+
+    c2_next = client.post(
+        f"/api/bills/{bill_id}/speak",
+        json={"transcript": "₹15.", "pending_id": pid2},
+    ).json()
+    assert c2_next["status"] == "needs_clarification"
+    assert c2_next["pending_id"] == pid2
+    assert "Pepsi" in c2_next["question"]
+    assert c2_next["bill"]["total"] == 130  # 100 + 2*15
+
+    c2_done = client.post(
+        f"/api/bills/{bill_id}/speak",
+        json={"transcript": "20 rupaye.", "pending_id": pid2},
+    ).json()
+    assert c2_done["status"] == "ok"
+    assert c2_done["bill"]["total"] == 150  # 130 + 1*20
+
+    # 5. '2 dairy milk' must NOT misidentify as Doodh; asks price for Dairy Milk
+    c3 = client.post(
+        f"/api/bills/{bill_id}/speak",
+        json={"transcript": "2 dairy milk"},
+    ).json()
+    assert c3["status"] == "needs_clarification"
+    assert "Dairy Milk" in c3["question"]
+
+    # Cancel clarification via voice keeps open bill intact
+    cancelled = client.post(
+        f"/api/bills/{bill_id}/speak",
+        json={"transcript": "cancel", "pending_id": c3["pending_id"]},
+    ).json()
+    assert cancelled["status"] == "ok"
+    assert cancelled["bill"]["total"] == 150
+
+
+def test_open_bill_customer_persists_when_next_turn_uses_pronouns(client: TestClient) -> None:
+    opened = client.post("/api/bills/open", json={"payment_type": "cash"}).json()
+    bill_id = opened["id"]
+
+    # Turn 1: Customer name spoken with first product
+    t1 = client.post(
+        f"/api/bills/{bill_id}/speak",
+        json={"transcript": "Kishore buys 2 packets of Maggi."},
+    ).json()
+    assert t1["status"] == "ok"
+    assert t1["bill"]["customer_name"] == "Kishore"
+    kishore_id = t1["bill"]["customer_id"]
+    assert kishore_id is not None
+
+    # Turn 2: Next product uses pronoun 'He buys...' -> must NOT create 'He' or overwrite Kishore
+    t2 = client.post(
+        f"/api/bills/{bill_id}/speak",
+        json={"transcript": "He buys 1 kg of chawal."},
+    ).json()
+    assert t2["status"] == "ok"
+    assert t2["bill"]["customer_id"] == kishore_id
+    assert t2["bill"]["customer_name"] == "Kishore"
+    assert t2["bill"]["total"] == 88  # 28 + 60
+
+    # Turn 3: Unknown product with pronoun 'He buys 2 packets of laces.' + price answer
+    t3 = client.post(
+        f"/api/bills/{bill_id}/speak",
+        json={"transcript": "He buys 2 packets of laces."},
+    ).json()
+    assert t3["status"] == "needs_clarification"
+    assert t3["bill"]["customer_id"] == kishore_id
+    assert t3["bill"]["customer_name"] == "Kishore"
+
+    t3_ans = client.post(
+        f"/api/bills/{bill_id}/speak",
+        json={"transcript": "20.", "pending_id": t3["pending_id"]},
+    ).json()
+    assert t3_ans["status"] == "ok"
+    assert t3_ans["bill"]["customer_id"] == kishore_id
+    assert t3_ans["bill"]["customer_name"] == "Kishore"
+    assert t3_ans["bill"]["total"] == 128  # 88 + 40
+
+    # Ensure no fake 'He' or 'The Shop' customers exist
+    names = {c["name"].lower() for c in client.get("/api/customers").json()}
+    assert "he" not in names
+    assert "the shop" not in names

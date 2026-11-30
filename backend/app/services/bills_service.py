@@ -3,14 +3,15 @@
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from collections import defaultdict
 from datetime import datetime, time, timedelta, timezone
 from decimal import Decimal
-from typing import Any
+from typing import Any, Sequence
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import Engine, inspect, text
+from sqlalchemy import Engine, func, inspect, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import Settings
@@ -549,14 +550,373 @@ def discard_bill(db: Session, bill_id: int) -> dict[str, Any]:
     return {"status": "discarded", "speak_text": "Open bill cancel kar diya."}
 
 
-def _format_added_speak(added_names: list[str], total_rupees: int | float, reply_lang: str) -> str:
+_NON_CUSTOMER_PHRASES = {
+    "haan",
+    "ha",
+    "han",
+    "haa",
+    "haan ji",
+    "ha ji",
+    "hanji",
+    "yes",
+    "yeah",
+    "ok",
+    "okay",
+    "okey",
+    "sahi",
+    "theek",
+    "thik",
+    "theek hai",
+    "kar do",
+    "nahi",
+    "nahin",
+    "no",
+    "cancel",
+    "rehne do",
+    "mat karo",
+    "chhodo",
+    "save",
+    "confirm",
+    "close",
+    "done",
+    "finish",
+    "stop",
+    "hello",
+    "hi",
+    "hey",
+    "thanks",
+    "thank you",
+    "cash",
+    "nagad",
+    "nakad",
+    "udhaar",
+    "udhar",
+    "credit",
+    "khate",
+    "khata",
+    "aaj",
+    "today",
+    "summary",
+    "hisaab",
+    "hisab",
+    "bill",
+    "open",
+    "new",
+    "clear",
+    "walk in",
+    "walkin",
+    "me",
+    "he",
+    "she",
+    "it",
+    "they",
+    "we",
+    "i",
+    "you",
+    "him",
+    "her",
+    "them",
+    "us",
+    "his",
+    "hers",
+    "their",
+    "our",
+    "my",
+    "your",
+    "this",
+    "that",
+    "these",
+    "those",
+    "someone",
+    "somebody",
+    "anyone",
+    "anybody",
+    "everyone",
+    "nobody",
+    "same",
+    "same customer",
+    "next",
+    "another",
+    "other",
+    "the",
+    "a",
+    "an",
+    "shop",
+    "the shop",
+    "store",
+    "the store",
+    "kirana",
+    "shopkeeper",
+    "owner",
+    "customer",
+    "the customer",
+    "buyer",
+    "the buyer",
+    "client",
+    "person",
+    "man",
+    "woman",
+    "guy",
+    "boy",
+    "girl",
+    "sir",
+    "madam",
+    "bhai",
+    "bhaiya",
+    "didi",
+    "add",
+    "give",
+    "want",
+    "need",
+    "buy",
+    "buys",
+    "bought",
+    "take",
+    "takes",
+    "took",
+    "order",
+    "ordered",
+    "get",
+    "put",
+    "send",
+    "please",
+    "item",
+    "items",
+    "product",
+    "products",
+    "woh",
+    "wo",
+    "wah",
+    "yeh",
+    "ye",
+    "yah",
+    "unka",
+    "unki",
+    "unke",
+    "unhe",
+    "unhone",
+    "uska",
+    "uski",
+    "uske",
+    "use",
+    "usne",
+    "iska",
+    "iski",
+    "iske",
+    "ise",
+    "isne",
+    "inhone",
+    "apna",
+    "apne",
+    "mera",
+    "meri",
+    "mere",
+    "hum",
+    "aap",
+    "tum",
+    "koi",
+    "wahi",
+    "vahi",
+    "dukaan",
+    "dukan",
+    "grahak",
+    "वह",
+    "यह",
+    "वो",
+    "ये",
+    "उसने",
+    "उन्होंने",
+    "उसका",
+    "उनका",
+    "ग्राहक",
+    "दुकान",
+    "वही",
+    "हाँ",
+    "हां",
+    "नहीं",
+    "नही",
+    "ठीक",
+    "ठीक है",
+    "ओके",
+}
+
+_PRONOUN_STARTERS = {
+    "he",
+    "she",
+    "it",
+    "they",
+    "we",
+    "i",
+    "you",
+    "him",
+    "her",
+    "them",
+    "us",
+    "this",
+    "that",
+    "these",
+    "those",
+    "someone",
+    "somebody",
+    "anyone",
+    "anybody",
+    "everyone",
+    "nobody",
+    "woh",
+    "wo",
+    "yeh",
+    "ye",
+    "usne",
+    "unhone",
+    "वह",
+    "यह",
+    "वो",
+    "ये",
+    "उसने",
+    "उन्होंने",
+}
+
+
+def _clean_spoken_customer_name(raw: str) -> str:
+    """Strip punctuation and wrapper phrases (e.g. 'for Nirmal.', 'Customer Ramesh ko') from a spoken name."""
+    text = re.sub(r"[.,?!।|;:\"'()\[\]{}₹]+", " ", raw or "")
+    text = re.sub(r"\s+", " ", text).strip()
+    if not text:
+        return ""
+
+    # Strip common English/Hinglish prefixes around customer names
+    text = re.sub(
+        r"^(?:my customer name is|customer name is|customer name|my name is|name is|"
+        r"select customer|add customer|set customer|customer|naam|name|select|for|to)\s+",
+        "",
+        text,
+        flags=re.IGNORECASE,
+    ).strip()
+
+    # Strip leading articles / honorific noise if left over
+    text = re.sub(r"^(?:the|a|an)\s+", "", text, flags=re.IGNORECASE).strip()
+
+    # Strip trailing postpositions / payment modifiers
+    text = re.sub(
+        r"\s+(?:ke liye|ke naam|ko|ke|ka|ki|se|udhaar|udhar|credit|cash|nagad|nakad|को|के|का|की|से)$",
+        "",
+        text,
+        flags=re.IGNORECASE,
+    ).strip()
+
+    if not text:
+        return ""
+    if all(ord(ch) < 128 for ch in text):
+        return " ".join(part.capitalize() for part in text.split())
+    return text
+
+
+def _is_plausible_customer_name(
+    candidate: str,
+    catalog: Sequence[CatalogItem],
+    customers: Sequence[Customer],
+    threshold: int,
+) -> bool:
+    """Return True if candidate looks like a person/customer name rather than a pronoun, command, or item."""
+    if not candidate or len(candidate) < 2 or len(candidate) > 50:
+        return False
+    if any(ch.isdigit() for ch in candidate):
+        return False
+    if not any(ch.isalpha() for ch in candidate):
+        return False
+
+    words = candidate.lower().split()
+    if not words or len(words) > 4:
+        return False
+    if candidate.lower() in _NON_CUSTOMER_PHRASES or all(w in _NON_CUSTOMER_PHRASES for w in words):
+        return False
+    if words[0] in _PRONOUN_STARTERS:
+        return False
+    if any(units.is_unit_token(w) or numbers.parse_number_tokens([w], 0)[0] is not None for w in words):
+        return False
+
+    # If it directly matches an existing customer, allow it even if it overlaps a word
+    cust_hit = matcher.match_customer(candidate, customers, threshold=threshold)
+    if cust_hit.status in {"matched", "ambiguous"}:
+        return True
+
+    # Otherwise ensure it's not a catalog item name
+    if matcher.match_item(candidate, catalog, threshold=max(threshold, 85)).item is not None:
+        return False
+    return True
+
+
+def _extract_customer_for_open_bill(
+    clean_t: str,
+    parsed_customer: str | None,
+    parsed_intent: str,
+    has_items: bool,
+    catalog: Sequence[CatalogItem],
+    customers: Sequence[Customer],
+    threshold: int,
+) -> str | None:
+    """Extract a spoken customer name for an open bill, handling standalone names and English phrasing."""
+    if parsed_customer:
+        cleaned = _clean_spoken_customer_name(parsed_customer)
+        if cleaned and _is_plausible_customer_name(cleaned, catalog, customers, threshold):
+            return cleaned
+        return None
+
+    # Standalone name or 'name + udhaar/cash' with no items
+    if not has_items and parsed_intent in {"unknown", "query_balance"}:
+        cand = _clean_spoken_customer_name(clean_t)
+        if _is_plausible_customer_name(cand, catalog, customers, threshold):
+            return cand
+
+    # Items were spoken without rule_parser/LLM picking up an unknown English customer (e.g. '2 kg rice for Nirmal.')
+    if has_items:
+        m_for = re.search(
+            r"\b(?:for|to)\s+([a-zA-Z\u0900-\u097F]+(?:\s+[a-zA-Z\u0900-\u097F]+){0,2})\s*[.?!।]*$",
+            clean_t,
+            flags=re.IGNORECASE,
+        )
+        if m_for:
+            cand = _clean_spoken_customer_name(m_for.group(1))
+            if _is_plausible_customer_name(cand, catalog, customers, threshold):
+                return cand
+
+        m_buys = re.match(
+            r"^\s*([a-zA-Z\u0900-\u097F]+(?:\s+[a-zA-Z\u0900-\u097F]+){0,2})\s+"
+            r"(?:buys?|bought|wants?|needs?|takes?|took|ordered)\b",
+            clean_t,
+            flags=re.IGNORECASE,
+        )
+        if m_buys:
+            cand = _clean_spoken_customer_name(m_buys.group(1))
+            if _is_plausible_customer_name(cand, catalog, customers, threshold):
+                return cand
+
+    return None
+
+
+def _format_added_speak(
+    added_names: list[str],
+    total_rupees: int | float,
+    reply_lang: str,
+    *,
+    selected_customer_name: str | None = None,
+    customer_created: bool = False,
+) -> str:
     joined = ", ".join(added_names)
     if reply_lang == "en":
         if added_names:
             return f"Added {joined}. Bill total is {total_rupees} rupees."
+        if selected_customer_name:
+            if customer_created:
+                return f"Created and selected customer {selected_customer_name}."
+            return f"Selected customer {selected_customer_name}."
         return f"Updated bill. Total is {total_rupees} rupees."
     if added_names:
         return f"{joined} add ho gaya. Bill total {total_rupees} rupaye."
+    if selected_customer_name:
+        if customer_created:
+            return f"Naya customer {selected_customer_name} ban gaya aur select ho gaya."
+        return f"Customer {selected_customer_name} select ho gaya."
     return f"Bill update ho gaya. Total {total_rupees} rupaye."
 
 
@@ -589,6 +949,38 @@ def speak_into_bill(
             "speak_text": speak.speak_error("unknown_intent", lang=reply_lang),
         }
 
+    catalog = db.query(CatalogItem).all()
+    customers = db.query(Customer).all()
+
+    # Handle in-progress clarification for this bill session FIRST
+    if pending_id:
+        pending = db.query(PendingAction).filter(PendingAction.id == pending_id).first()
+        if pending and pending.status == "awaiting_clarification":
+            if pending.expires_at < utcnow():
+                pending.status = "expired"
+                db.commit()
+            else:
+                draft = json.loads(pending.draft_json)
+                clar = json.loads(pending.clarification_json or "{}")
+                if draft.get("bill_id") == bill_id:
+                    norm_ans = re.sub(r"[.,?!।|;:\"'()\[\]{}]+", " ", clean_t.lower()).strip()
+                    if norm_ans in {
+                        "nahi", "nahin", "no", "cancel", "rehne do", "mat karo", "chhodo",
+                        "नहीं", "नही", "ना", "रहने दो", "मत करो", "कैंसिल", "छोड़ो",
+                    }:
+                        pending.status = "cancelled"
+                        db.commit()
+                        db.refresh(tx)
+                        return {
+                            "status": "ok",
+                            "bill": _serialize_bill(db, tx).model_dump(),
+                            "added": [],
+                            "speak_text": speak.speak_cancelled(reply_lang),
+                        }
+                    return _resolve_bill_clarification(
+                        db, tx, pending, draft, clar, clean_t, reply_lang, settings
+                    )
+
     # Voice shortcut to close an open bill
     if tx.status == "open" and clean_t.lower() in _CLOSE_BILL_PHRASES:
         try:
@@ -600,20 +992,6 @@ def speak_into_bill(
                 "message": str(exc),
                 "speak_text": "Pehle koi product boliye.",
             }
-
-    catalog = db.query(CatalogItem).all()
-    customers = db.query(Customer).all()
-
-    # Handle in-progress clarification for this bill session
-    if pending_id:
-        pending = db.query(PendingAction).filter(PendingAction.id == pending_id).first()
-        if pending and pending.status == "awaiting_clarification":
-            draft = json.loads(pending.draft_json)
-            clar = json.loads(pending.clarification_json or "{}")
-            if draft.get("bill_id") == bill_id:
-                return _resolve_bill_clarification(
-                    db, tx, pending, draft, clar, clean_t, reply_lang, settings
-                )
 
     parsed, parser_used = parser_service.parse_transcript(
         clean_t,
@@ -627,27 +1005,38 @@ def speak_into_bill(
     payment_type = "credit" if tx.credit_paise > 0 or tx.note == "credit" else "cash"
     warnings: list[str] = []
 
-    lower_words = set(clean_t.lower().split())
+    lower_words = set(re.sub(r"[.,?!।|;:\"'()\[\]{}]+", " ", clean_t.lower()).split())
     explicit_cash = bool(lower_words & {"cash", "nagad", "nakad", "कैश", "नकद"})
-    if parsed.payment_type == "credit":
+    explicit_credit = bool(
+        lower_words & {"udhaar", "udhar", "credit", "khate", "khata", "उधार", "क्रेडिट", "खाते", "खाता"}
+    )
+    if parsed.payment_type == "credit" or explicit_credit:
         payment_type = "credit"
         tx.note = "credit"
     elif explicit_cash:
         payment_type = "cash"
         tx.note = "cash"
 
-    # If parser returned unknown with no customer/items, check if transcript is a customer name
-    resolved_customer_query = parsed.customer
-    if not resolved_customer_query and parsed.intent == "unknown" and not parsed.items:
-        cust_try = matcher.match_customer(clean_t, customers, threshold=settings.fuzzy_threshold)
-        if cust_try.status in {"matched", "ambiguous"}:
-            resolved_customer_query = clean_t
+    # Extract spoken customer name (handles standalone names, existing or new, and English phrases)
+    resolved_customer_query = _extract_customer_for_open_bill(
+        clean_t,
+        parsed.customer,
+        parsed.intent,
+        bool(parsed.items),
+        catalog,
+        customers,
+        settings.fuzzy_threshold,
+    )
 
-    # Resolve customer if spoken
+    selected_customer_name: str | None = None
+    customer_created = False
+
+    # Resolve existing customer or create & select a new customer
     if resolved_customer_query:
         res = matcher.match_customer(resolved_customer_query, customers, threshold=settings.fuzzy_threshold)
         if res.status == "matched" and res.customer is not None:
             tx.customer_id = res.customer.id
+            selected_customer_name = res.customer.name
         elif res.status == "ambiguous":
             options = [c.name for c in res.candidates]
             question = speak.speak_customer_choice(options, lang=reply_lang)
@@ -663,17 +1052,26 @@ def speak_into_bill(
                 settings,
             )
         else:
+            display_name = _clean_spoken_customer_name(resolved_customer_query) or resolved_customer_query.strip()
             new_cust = Customer(
-                name=resolved_customer_query.strip(),
-                aliases=json.dumps([resolved_customer_query.strip().lower()], ensure_ascii=False),
+                name=display_name,
+                aliases=json.dumps([display_name.lower()], ensure_ascii=False),
                 phone=None,
             )
             db.add(new_cust)
             db.flush()
             tx.customer_id = new_cust.id
+            selected_customer_name = new_cust.name
+            customer_created = True
 
     # If no items parsed AND no customer change AND no payment change -> unknown
-    if not parsed.items and not resolved_customer_query and parsed.payment_type is None and not explicit_cash:
+    if (
+        not parsed.items
+        and not resolved_customer_query
+        and parsed.payment_type is None
+        and not explicit_cash
+        and not explicit_credit
+    ):
         return {
             "status": "error",
             "code": "unknown_intent",
@@ -736,7 +1134,13 @@ def speak_into_bill(
         "added": added_names,
         "warnings": warnings,
         "parser_used": parser_used,
-        "speak_text": _format_added_speak(added_names, bill_out.total, reply_lang),
+        "speak_text": _format_added_speak(
+            added_names,
+            bill_out.total,
+            reply_lang,
+            selected_customer_name=selected_customer_name,
+            customer_created=customer_created,
+        ),
     }
 
 
@@ -802,6 +1206,7 @@ def _resolve_bill_clarification(
         if cust:
             tx.customer_id = cust.id
 
+        unresolved_items: list[dict[str, Any]] = []
         for item in draft.get("items") or []:
             hit = matcher.match_item(item.get("name") or "", catalog, threshold=settings.fuzzy_threshold)
             if hit.item:
@@ -811,9 +1216,31 @@ def _resolve_bill_clarification(
                 added_names.append(
                     f"{billing.clean_qty(conv_qty)} {speak.format_unit_word(hit.item.unit)} {hit.item.name}"
                 )
+            elif (item.get("name") or "").strip():
+                unresolved_items.append(item)
+
+        _recompute_bill(db, tx, lines, payment_type)
+        if unresolved_items:
+            first_item = unresolved_items[0]
+            disp_name = (first_item.get("name") or "Item").strip()
+            question = speak.speak_item_price_question(disp_name, lang=reply_lang)
+            draft["pending_items"] = unresolved_items
+            new_clar = {"type": "item_price", "question": question, "options": None}
+            pending.draft_json = json.dumps(draft, ensure_ascii=False)
+            pending.clarification_json = json.dumps(new_clar, ensure_ascii=False)
+            pending.expires_at = utcnow() + timedelta(minutes=settings.pending_ttl_minutes)
+            db.commit()
+            db.refresh(tx)
+            return {
+                "status": "needs_clarification",
+                "pending_id": pending.id,
+                "question": question,
+                "speak_text": question,
+                "options": None,
+                "bill": _serialize_bill(db, tx).model_dump(),
+            }
 
         pending.status = "confirmed"
-        _recompute_bill(db, tx, lines, payment_type)
         db.commit()
         db.refresh(tx)
         bill_out = _serialize_bill(db, tx)
@@ -821,17 +1248,26 @@ def _resolve_bill_clarification(
             "status": "ok",
             "bill": bill_out.model_dump(),
             "added": added_names,
-            "speak_text": _format_added_speak(added_names, bill_out.total, reply_lang),
+            "speak_text": _format_added_speak(
+                added_names,
+                bill_out.total,
+                reply_lang,
+                selected_customer_name=cust.name if cust else None,
+            ),
         }
 
     if ctype == "item_price":
-        price_val = numbers.parse_number(answer_text)
+        price_val = numbers.parse_price(answer_text)
         if price_val is None or price_val <= 0:
             return {
                 "status": "error",
                 "code": "unclear_answer",
                 "message": "Could not understand price.",
-                "speak_text": speak.speak_error("unclear_answer", lang=reply_lang),
+                "speak_text": (
+                    "Rate samajh nahi aaya, sirf daam boliye jaise 50 rupaye."
+                    if reply_lang != "en"
+                    else "Could not understand the price, please say a number like 50 rupees."
+                ),
             }
         pending_items = draft.get("pending_items") or []
         if not pending_items:
@@ -849,7 +1285,11 @@ def _resolve_bill_clarification(
         norm_unit = units.normalize_unit(item_entry.get("unit")) or "piece"
         price_paise = billing.rupees_to_paise(price_val)
 
-        cat_item = db.query(CatalogItem).filter(CatalogItem.name == display_name).first()
+        cat_item = (
+            db.query(CatalogItem)
+            .filter(func.lower(CatalogItem.name) == display_name.lower())
+            .first()
+        )
         if cat_item is None:
             cat_item = CatalogItem(
                 name=display_name,
@@ -868,8 +1308,29 @@ def _resolve_bill_clarification(
             f"{billing.clean_qty(conv_qty)} {speak.format_unit_word(cat_item.unit)} {cat_item.name}"
         )
 
-        pending.status = "confirmed"
         _recompute_bill(db, tx, lines, payment_type)
+        remaining_items = pending_items[1:]
+        if remaining_items:
+            next_item = remaining_items[0]
+            next_name = (next_item.get("name") or "Item").strip()
+            next_q = speak.speak_item_price_question(next_name, lang=reply_lang)
+            draft["pending_items"] = remaining_items
+            next_clar = {"type": "item_price", "question": next_q, "options": None}
+            pending.draft_json = json.dumps(draft, ensure_ascii=False)
+            pending.clarification_json = json.dumps(next_clar, ensure_ascii=False)
+            pending.expires_at = utcnow() + timedelta(minutes=settings.pending_ttl_minutes)
+            db.commit()
+            db.refresh(tx)
+            return {
+                "status": "needs_clarification",
+                "pending_id": pending.id,
+                "question": next_q,
+                "speak_text": next_q,
+                "options": None,
+                "bill": _serialize_bill(db, tx).model_dump(),
+            }
+
+        pending.status = "confirmed"
         db.commit()
         db.refresh(tx)
         bill_out = _serialize_bill(db, tx)
@@ -877,7 +1338,11 @@ def _resolve_bill_clarification(
             "status": "ok",
             "bill": bill_out.model_dump(),
             "added": added_names,
-            "speak_text": _format_added_speak(added_names, bill_out.total, reply_lang),
+            "speak_text": _format_added_speak(
+                added_names,
+                bill_out.total,
+                reply_lang,
+            ),
         }
 
     return {

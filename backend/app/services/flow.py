@@ -8,6 +8,7 @@ from datetime import timedelta
 from decimal import Decimal
 from typing import Any
 
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.config import Settings, get_settings
@@ -608,9 +609,12 @@ def _handle_clarification_answer(
 
     if ctype == "customer_missing":
         tokens = rule_parser.preprocess(transcript)
-        cleaned_name = " ".join(
-            t for t in tokens if t not in {"ko", "ke", "ka", "ki", "ne", "को", "के", "का", "की", "ने"}
-        ).strip()
+        strip_words = {
+            "ko", "ke", "ka", "ki", "ne", "mein", "me", "khate", "khata",
+            "likh", "do", "for", "to", "customer", "naam", "name",
+            "को", "के", "का", "की", "ने", "में", "खाते", "खाता", "लिख", "दो", "नाम",
+        }
+        cleaned_name = " ".join(t for t in tokens if t not in strip_words).strip()
         if not cleaned_name:
             return _retry_or_fail()
         customers = db.query(Customer).all()
@@ -640,7 +644,7 @@ def _handle_clarification_answer(
         return _resolve_and_preview(db, draft, pending, "rule", reply_lang, settings)
 
     if ctype == "item_price":
-        price_val = numbers.parse_number(transcript)
+        price_val = numbers.parse_price(transcript)
         if price_val is None or price_val <= 0:
             return _retry_or_fail()
 
@@ -660,7 +664,11 @@ def _handle_clarification_answer(
         price_paise = billing.rupees_to_paise(price_val)
 
         # Create catalog item if not already created
-        existing = db.query(CatalogItem).filter(CatalogItem.name == display_name).first()
+        existing = (
+            db.query(CatalogItem)
+            .filter(func.lower(CatalogItem.name) == display_name.lower())
+            .first()
+        )
         if existing is None:
             cat_item = CatalogItem(
                 name=display_name,
@@ -671,6 +679,8 @@ def _handle_clarification_answer(
             )
             db.add(cat_item)
             db.commit()
+        else:
+            display_name = existing.name
 
         item_entry["name"] = display_name
         return _resolve_and_preview(db, draft, pending, "rule", reply_lang, settings)

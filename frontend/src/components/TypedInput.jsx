@@ -1,14 +1,24 @@
 import React, { useState } from "react";
 
-export default function TypedInput({ disabled, onSend }) {
-  const [text, setText] = useState("");
+export default function TypedInput({ value, onChange, disabled, onSend }) {
+  const [localText, setLocalText] = useState("");
+  const isControlled = value !== undefined;
+  const text = isControlled ? value : localText;
+
+  function updateText(next) {
+    if (isControlled) {
+      onChange?.(next);
+    } else {
+      setLocalText(next);
+    }
+  }
 
   function handleSubmit(e) {
     e.preventDefault();
     const trimmed = text.trim();
     if (!trimmed || disabled) return;
     onSend(trimmed);
-    setText("");
+    updateText("");
   }
 
   return (
@@ -24,7 +34,7 @@ export default function TypedInput({ disabled, onSend }) {
           id="typed-transcript"
           type="text"
           value={text}
-          onChange={(e) => setText(e.target.value)}
+          onChange={(e) => updateText(e.target.value)}
           disabled={disabled}
           placeholder="e.g. Ramesh Sharma ko 2 kilo chawal udhaar"
           className="flex-1 min-w-0 min-h-[48px] rounded-xl border border-slate-300 bg-white px-3 text-base text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-200 disabled:bg-slate-100"

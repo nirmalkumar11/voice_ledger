@@ -128,31 +128,153 @@ _STOPWORDS = (
         "hai",
         "hain",
         "ho",
+        "ja",
         "kitna",
         "kya",
         "likh",
         "do",
+        "de",
+        "dedo",
+        "dena",
+        "le",
+        "lo",
+        "lena",
         "kar",
+        "chahiye",
         "gaya",
         "gayi",
+        "wala",
+        "wali",
+        "wale",
+        "liye",
+        "naam",
         "please",
         "entry",
         "bill",
+        "customer",
+        "product",
+        "item",
+        "price",
+        "rate",
+        # Common English filler/preposition/verb words
+        "of",
+        "for",
+        "to",
+        "from",
+        "with",
+        "by",
+        "in",
+        "on",
+        "at",
+        "per",
+        "each",
+        "the",
+        "a",
+        "an",
+        "some",
+        "few",
+        "my",
+        "his",
+        "her",
+        "our",
+        "their",
+        "this",
+        "that",
+        "it",
+        "is",
+        "are",
+        "was",
+        "were",
+        "add",
+        "give",
+        "want",
+        "need",
+        "buy",
+        "buys",
+        "bought",
+        "take",
+        "takes",
+        "took",
+        "get",
+        "put",
+        "send",
+        "order",
+        "ordered",
+        "make",
+        "create",
+        "open",
+        "close",
+        "he",
+        "she",
+        "i",
+        "you",
+        "we",
+        "they",
+        "him",
+        "them",
+        "us",
+        "woh",
+        "wo",
+        "yeh",
+        "ye",
+        "unka",
+        "unki",
+        "unke",
+        "uska",
+        "uski",
+        "uske",
+        "usne",
+        "unhone",
+        "shop",
+        "store",
+        "buyer",
+        "dukaan",
+        "dukan",
+        "grahak",
+        "ok",
+        "okay",
+        "haan",
+        "ha",
+        "han",
+        "yes",
+        "yeah",
+        "thanks",
+        "thank",
+        "hello",
+        "hi",
+        "hey",
         "में",
         "है",
         "हैं",
+        "हो",
+        "जा",
         "कितना",
         "क्या",
         "लिख",
         "दो",
+        "दे",
+        "देदो",
+        "देना",
+        "ले",
+        "लो",
+        "लेना",
         "कर",
+        "चाहिए",
         "गया",
         "गई",
+        "वाला",
+        "वाली",
+        "वाले",
+        "लिए",
+        "नाम",
         "एंट्री",
+        "ओके",
         "का",
         "की",
     }
 )
+
+_ITEM_CONNECTOR_WORDS = {"of", "the", "a", "an"}
 
 
 def preprocess(text: str) -> list[str]:
@@ -327,6 +449,24 @@ def _extract_catalog_items(
                 continue
             res = matcher.match_item(phrase, catalog, threshold=threshold)
             if res.item is not None:
+                # If a 1-token catalog match is directly adjacent to an unknown modifier word
+                # (e.g. 'dairy milk', 'coconut oil', 'potato chips'), treat it as part of a
+                # multi-word unknown product instead of misidentifying it as a single catalog item.
+                if win_len == 1:
+                    left_unknown = (
+                        i > 0
+                        and (i - 1) not in blocked_indices
+                        and not _is_non_name_token(tokens[i - 1])
+                        and matcher.match_item(tokens[i - 1], catalog, threshold=threshold).item is None
+                    )
+                    right_unknown = (
+                        i + 1 < n
+                        and (i + 1) not in blocked_indices
+                        and not _is_non_name_token(tokens[i + 1])
+                        and matcher.match_item(tokens[i + 1], catalog, threshold=threshold).item is None
+                    )
+                    if left_unknown or right_unknown:
+                        continue
                 candidates.append((res.score, win_len, i, i + win_len, res.item))
 
     # Sort by highest score, then longest window, then earliest position
@@ -363,13 +503,14 @@ def _build_qty_chunks(
     return chunks
 
 
-def _assign_quantities_to_items(
+def _assign_quantities_with_used(
     tokens: list[str],
     item_spans: list[tuple[int, int, CatalogItem]],
     qty_chunks: list[tuple[int, int, float | int, str | None]],
-) -> list[ParsedItem]:
-    """Attach closest left quantity chunk (else right) to each matched catalog item."""
+) -> tuple[list[ParsedItem], set[int]]:
+    """Attach closest left quantity chunk (else right) to each catalog item and track used indices."""
     used_chunks: set[int] = set()
+    used_token_indices: set[int] = set()
     parsed_items: list[ParsedItem] = []
 
     for idx, (i_start, i_end, item) in enumerate(item_spans):
@@ -409,7 +550,8 @@ def _assign_quantities_to_items(
 
         if chosen_chunk_idx is not None:
             used_chunks.add(chosen_chunk_idx)
-            _, _, qty_val, unit_val = qty_chunks[chosen_chunk_idx]
+            c_start, c_end, qty_val, unit_val = qty_chunks[chosen_chunk_idx]
+            used_token_indices.update(range(c_start, c_end))
             parsed_items.append(
                 ParsedItem(
                     name=item.name,
@@ -420,49 +562,128 @@ def _assign_quantities_to_items(
         else:
             parsed_items.append(ParsedItem(name=item.name, qty=1.0, unit=item.unit))
 
-    return parsed_items
+    return parsed_items, used_token_indices
+
+
+def _assign_quantities_to_items(
+    tokens: list[str],
+    item_spans: list[tuple[int, int, CatalogItem]],
+    qty_chunks: list[tuple[int, int, float | int, str | None]],
+) -> list[ParsedItem]:
+    """Attach closest left quantity chunk (else right) to each matched catalog item."""
+    items, _ = _assign_quantities_with_used(tokens, item_spans, qty_chunks)
+    return items
+
+
+def _collect_unknown_name_tokens(
+    tokens: list[str],
+    used_indices: set[int],
+    c_start: int,
+    c_end: int,
+    *,
+    allow_connector: bool,
+) -> tuple[list[str], list[int]]:
+    """Collect up to 3 candidate item tokens to the right (else left) of a quantity chunk."""
+    right_tokens: list[str] = []
+    right_indices: list[int] = []
+    skipped_connector = False
+    j = c_end
+    while j < len(tokens) and len(right_tokens) < 3:
+        if j in used_indices:
+            break
+        tok = tokens[j]
+        if allow_connector and not right_tokens and not skipped_connector and tok in _ITEM_CONNECTOR_WORDS:
+            skipped_connector = True
+            j += 1
+            continue
+        if _is_non_name_token(tok):
+            break
+        right_tokens.append(tok)
+        right_indices.append(j)
+        j += 1
+
+    if right_tokens:
+        return right_tokens, right_indices
+
+    left_tokens: list[str] = []
+    left_indices: list[int] = []
+    for k in range(c_start - 1, max(-1, c_start - 4), -1):
+        if k in used_indices or _is_non_name_token(tokens[k]):
+            break
+        left_tokens.insert(0, tokens[k])
+        left_indices.insert(0, k)
+
+    return left_tokens, left_indices
 
 
 def _extract_unknown_bill_items(
     tokens: list[str],
     blocked_indices: set[int],
 ) -> list[ParsedItem]:
-    """Detect unknown item + qty + unit (e.g. 'kurkure 2 packet' or '2 packet kurkure')."""
+    """Detect unknown item + qty (+ optional unit), e.g. '2 kg of paneer', 'kurkure 2 packet', or '2 samosa'."""
     qty_chunks = _build_qty_chunks(tokens, blocked_indices)
-    chunks_with_unit = [c for c in qty_chunks if c[3] is not None]
-    if not chunks_with_unit:
+    if not qty_chunks:
         return []
 
-    chunk_indices = set(blocked_indices)
-    for c_start, c_end, _val, _unit in chunks_with_unit:
-        chunk_indices.update(range(c_start, c_end))
+    chunks_with_unit = [c for c in qty_chunks if c[3] is not None]
+    chunks_without_unit = [c for c in qty_chunks if c[3] is None]
 
-    items: list[ParsedItem] = []
+    used_indices = set(blocked_indices)
+    for c_start, c_end, _val, _unit in qty_chunks:
+        used_indices.update(range(c_start, c_end))
+
+    positioned_items: list[tuple[int, ParsedItem]] = []
+
+    # 1. Quantity + explicit unit chunks (e.g. '2 kg of paneer', '1 bottle pepsi', 'kurkure 2 packet')
     for c_start, c_end, val, unit_val in chunks_with_unit:
-        # Look left or right for 1-2 candidate item tokens
-        left_tokens: list[str] = []
-        for j in range(c_start - 1, max(-1, c_start - 3), -1):
-            if j in chunk_indices or _is_non_name_token(tokens[j]):
-                break
-            left_tokens.insert(0, tokens[j])
-
-        right_tokens: list[str] = []
-        for j in range(c_end, min(len(tokens), c_end + 2)):
-            if j in chunk_indices or _is_non_name_token(tokens[j]):
-                break
-            right_tokens.append(tokens[j])
-
-        name_tokens = right_tokens if right_tokens else left_tokens
+        if val <= 0:
+            continue
+        name_tokens, name_indices = _collect_unknown_name_tokens(
+            tokens, used_indices, c_start, c_end, allow_connector=True
+        )
         if name_tokens:
+            used_indices.update(name_indices)
             raw_name = " ".join(name_tokens)
-            items.append(
-                ParsedItem(
-                    name=_title_case_if_roman(raw_name),
-                    qty=float(val),
-                    unit=unit_val,
+            positioned_items.append(
+                (
+                    min(c_start, name_indices[0]),
+                    ParsedItem(
+                        name=_title_case_if_roman(raw_name),
+                        qty=float(val),
+                        unit=unit_val,
+                    ),
                 )
             )
-    return items
+
+    # 2. Bare quantity + item without explicit unit -> default to 'piece' (e.g. '2 samosa', '2 dairy milk')
+    for c_start, c_end, val, _unit in chunks_without_unit:
+        if val <= 0:
+            continue
+        prev_tok = tokens[c_start - 1] if c_start > 0 else ""
+        next_tok = tokens[c_end] if c_end < len(tokens) else ""
+        if prev_tok in _CURRENCY_WORDS or next_tok in _CURRENCY_WORDS:
+            continue
+        if prev_tok in (_FLAT_CREDIT_WORDS | _PAYMENT_WORDS) or next_tok in _PAYMENT_WORDS:
+            continue
+        name_tokens, name_indices = _collect_unknown_name_tokens(
+            tokens, used_indices, c_start, c_end, allow_connector=False
+        )
+        if name_tokens:
+            used_indices.update(name_indices)
+            raw_name = " ".join(name_tokens)
+            positioned_items.append(
+                (
+                    min(c_start, name_indices[0]),
+                    ParsedItem(
+                        name=_title_case_if_roman(raw_name),
+                        qty=float(val),
+                        unit="piece",
+                    ),
+                )
+            )
+
+    positioned_items.sort(key=lambda pair: pair[0])
+    return [item for _, item in positioned_items]
 
 
 def _extract_amount(tokens: list[str], blocked_indices: set[int]) -> float | None:
@@ -551,7 +772,17 @@ def parse_transcript(
     if has_summary_word and customer_name is None:
         return ParsedIntent(intent="daily_summary")
 
-    # 4. Flat credit: credit/khate/likh word + customer + number + NO catalog item
+    # 4. Flat credit: credit/khate/likh word + customer + number + NO items
+    qty_chunks = _build_qty_chunks(tokens, item_and_cust_indices) if item_spans else []
+    catalog_items, used_qty_indices = (
+        _assign_quantities_with_used(tokens, item_spans, qty_chunks)
+        if item_spans
+        else ([], set())
+    )
+    unknown_items = _extract_unknown_bill_items(
+        tokens, item_and_cust_indices | used_qty_indices
+    )
+
     has_flat_credit_word = bool(token_set & _FLAT_CREDIT_WORDS) or any(
         p in joined for p in _FLAT_CREDIT_PHRASES
     )
@@ -560,6 +791,7 @@ def parse_transcript(
         and customer_name is not None
         and amount is not None
         and not item_spans
+        and not unknown_items
     ):
         return ParsedIntent(
             intent="add_credit",
@@ -569,20 +801,20 @@ def parse_transcript(
             amount=amount,
         )
 
-    # 5. Bill: at least one catalog item found
-    if item_spans:
-        qty_chunks = _build_qty_chunks(tokens, item_and_cust_indices)
-        parsed_items = _assign_quantities_to_items(tokens, item_spans, qty_chunks)
+    # 5. Bill: catalog items and/or unknown items found
+    if catalog_items:
+        all_items = list(catalog_items)
+        if unknown_items and not has_payment_word and not has_balance_word:
+            all_items.extend(unknown_items)
         return ParsedIntent(
             intent="create_bill",
             customer=customer_name,
-            items=parsed_items,
+            items=all_items,
             payment_type=payment_type,  # type: ignore[arg-type]
             amount=None,
         )
 
-    # 5b. Unknown item bill (e.g., "kurkure 2 packet")
-    unknown_items = _extract_unknown_bill_items(tokens, customer_indices)
+    # 5b. Unknown item bill (e.g., "kurkure 2 packet", "2 samosa")
     if unknown_items and not has_payment_word and not has_balance_word:
         return ParsedIntent(
             intent="create_bill",

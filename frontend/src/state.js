@@ -42,6 +42,7 @@ export const initialState = {
   phase: "idle", // "idle" | "listening" | "thinking" | "speaking"
   interim: "",
   lastTranscript: "",
+  typedText: "",
   pendingId: null,
   preview: null,
   clarification: null, // { question, options }
@@ -79,6 +80,7 @@ export const ACTIONS = {
   SET_PHASE: "SET_PHASE",
   SET_INTERIM: "SET_INTERIM",
   SET_LAST_TRANSCRIPT: "SET_LAST_TRANSCRIPT",
+  SET_TYPED_TEXT: "SET_TYPED_TEXT",
   SET_IN_FLIGHT: "SET_IN_FLIGHT",
   SET_PREVIEW: "SET_PREVIEW",
   SET_CLARIFICATION: "SET_CLARIFICATION",
@@ -122,6 +124,8 @@ export function reducer(state, action) {
       return { ...state, interim: action.payload };
     case ACTIONS.SET_LAST_TRANSCRIPT:
       return { ...state, lastTranscript: action.payload, interim: "" };
+    case ACTIONS.SET_TYPED_TEXT:
+      return { ...state, typedText: action.payload };
     case ACTIONS.SET_IN_FLIGHT:
       return { ...state, inFlight: action.payload };
     case ACTIONS.SET_PREVIEW:

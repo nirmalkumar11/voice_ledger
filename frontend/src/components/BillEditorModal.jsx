@@ -175,6 +175,12 @@ export default function BillEditorModal({
               className="w-full min-h-[48px] rounded-xl border border-slate-300 bg-white px-3 text-sm font-medium text-slate-900"
             >
               <option value="">Walk-in (cash)</option>
+              {draft.customer_id &&
+                !customers.some((c) => String(c.id) === String(draft.customer_id)) && (
+                  <option value={String(draft.customer_id)}>
+                    {draft.customer_name || `Customer #${draft.customer_id}`}
+                  </option>
+                )}
               {customers.map((c) => (
                 <option key={c.id} value={String(c.id)}>
                   {c.name}
